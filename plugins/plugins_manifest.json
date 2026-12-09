@@ -1,7 +1,7 @@
 {
-  "updated_at": 1796850282,
+  "updated_at": 1796850500,
   "files": {
-    "autostart_manager.py": "30513972b7ae1e7b21ddda20caff1a36908955e7324b810be12c6ce5f930efc5",
+    "autostart_manager.py": "78c83a2a32fe642c4e0460100e45b425a74886fd4bb86b7541c8be0ed36e99bd",
     "browser_youtube.py": "338ea658b3bc0222bdded7916ab18585550623aae88cda01d779a0dc021ab08d",
     "fast_voice_pipeline.py": "c36754a9d66a66393cef6f723557142eea18c6bb3c0cfab27c5a0f2e95094a83",
     "keyboard_control.py": "fd4277818f8cf339fa5b5ef0d22ed601b7bb2705a28335702c0dc92b4d0782de",
