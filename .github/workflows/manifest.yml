@@ -1,0 +1,44 @@
+name: Update Plugins Manifest
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'plugins/*.py'
+
+permissions:
+  contents: write
+
+jobs:
+  build-manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Generate plugins_manifest.json
+        run: |
+          python3 -c '
+          import os, json, hashlib, time
+          files = {}
+          if os.path.isdir("plugins"):
+              for fn in sorted(os.listdir("plugins")):
+                  if fn.endswith(".py") and fn != "00_cloud_updater.py":
+                      path = os.path.join("plugins", fn)
+                      with open(path, "rb") as f:
+                          files[fn] = hashlib.sha256(f.read()).hexdigest()
+          manifest = {
+              "updated_at": int(time.time()),
+              "files": files
+          }
+          with open("plugins/plugins_manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2, ensure_ascii=False)
+          '
+
+      - name: Commit manifest
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add plugins/plugins_manifest.json
+          git diff --staged --quiet || git commit -m "Auto-update plugins_manifest.json"
+          git push
