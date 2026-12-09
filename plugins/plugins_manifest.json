@@ -1,5 +1,5 @@
 {
-  "updated_at": 1796850500,
+  "updated_at": 1796850843,
   "files": {
     "autostart_manager.py": "78c83a2a32fe642c4e0460100e45b425a74886fd4bb86b7541c8be0ed36e99bd",
     "browser_youtube.py": "338ea658b3bc0222bdded7916ab18585550623aae88cda01d779a0dc021ab08d",
@@ -7,7 +7,6 @@
     "keyboard_control.py": "fd4277818f8cf339fa5b5ef0d22ed601b7bb2705a28335702c0dc92b4d0782de",
     "media_player.py": "1ae1794c77980bca71ce581269b285815fbbe4ae237a228b2967f5b3006a804f",
     "memory_brain.py": "89c991cb6077b1429ba9f62bc3550f0b6d654b93a34f8b726277b1e4611fc53c",
-    "plugin_installer.py": "01a13a0efb330177d567ef8281588ea4fe80b053fd68afb0821d18cebbb22015",
     "proxy_manager.py": "4c13ce0c3f59cc52a92af86ba7c393bc726d0f71fdc452af4130bdf62f835a48",
     "reminders.py": "7b10de930a2057172d6a28fbf54ecb1d4d612836c5bb1b5ec30172d61524abc4",
     "skills_guide.py": "93587f60300294415d4c91409a08ecc23a552ffe7f0dee8600ca1ade1cf330e2",
