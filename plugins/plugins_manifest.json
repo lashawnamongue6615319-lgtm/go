@@ -1,9 +1,24 @@
 {
-  "version": "1.0.5",
-  "base_url": "https://githubusercontent.com",
+  "updated_at": 1796848434,
   "files": {
-    "00_ui_gui.py": "a1b2c3d4...",
-    "fish_tts_v2.py": "e5f6g7h8...",
-    "onboarding.py": "9i0j1k2l..."
+    "00_ui_gui.py": "4e7c0296c8420b0084e2a0aaf53b7991731bf47cd3e3b6ba7a8f2165290c9e68",
+    "autostart_manager.py": "78c83a2a32fe642c4e0460100e45b425a74886fd4bb86b7541c8be0ed36e99bd",
+    "browser_youtube.py": "338ea658b3bc0222bdded7916ab18585550623aae88cda01d779a0dc021ab08d",
+    "fast_voice_pipeline.py": "c36754a9d66a66393cef6f723557142eea18c6bb3c0cfab27c5a0f2e95094a83",
+    "fish_tts_v2.py": "a5e29adb0d7c3376bdb7e2ba8123e079024d8588b55cb03bed9ebec29e9abef3",
+    "keyboard_control.py": "fd4277818f8cf339fa5b5ef0d22ed601b7bb2705a28335702c0dc92b4d0782de",
+    "media_player.py": "1ae1794c77980bca71ce581269b285815fbbe4ae237a228b2967f5b3006a804f",
+    "memory_brain.py": "89c991cb6077b1429ba9f62bc3550f0b6d654b93a34f8b726277b1e4611fc53c",
+    "onboarding.py": "4a2ddcfaf69fcbd4b2be717c6cab1bb80f59c83f5277f84fc8b245a9cea7f407",
+    "plugin_installer.py": "01a13a0efb330177d567ef8281588ea4fe80b053fd68afb0821d18cebbb22015",
+    "proxy_manager.py": "4c13ce0c3f59cc52a92af86ba7c393bc726d0f71fdc452af4130bdf62f835a48",
+    "reminders.py": "7b10de930a2057172d6a28fbf54ecb1d4d612836c5bb1b5ec30172d61524abc4",
+    "skills_guide.py": "93587f60300294415d4c91409a08ecc23a552ffe7f0dee8600ca1ade1cf330e2",
+    "system_apps.py": "51c03a73f2e3993ef1d19c87195855911a1f161ce18aee3bf624fa8b3b5278ed",
+    "telegram_bridge.py": "49caea3749a3e7da1c343b7af4e3694399b6812172f2ac759c37da6814d71226",
+    "ui_style.py": "1a4e792f54c9bdb25644fbd850059ba94fb814d4750760a6fc7383f8e46c6cb2",
+    "voice_dictation.py": "775b171ee2fdc947c14bb4c57f4c0c917cc3f6979315e1720dc41de461108547",
+    "voice_recorder.py": "94cf25c22cc7841e0eba40fb6dfc109a035d5389e6bade218e0c6832ab777e05",
+    "zz_system_red_style.py": "4831a5266f58414e560db7e5e7e72dbdc6443df9cfdbbe81bb787ab52945bd4f"
   }
 }
