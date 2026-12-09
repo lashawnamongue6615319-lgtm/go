@@ -4,51 +4,6 @@ import threading
 import time
 import winreg
 
-if getattr(sys, "frozen", False):
-  BASE_DIR = os.path.dirname(sys.executable)
-else:
-  BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
-ASSISTANT_SCRIPT = os.path.join(BASE_DIR, "assistant.py")
-
-REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
-APP_REG_NAME = "EvaVoiceAssistant"
-
-PLUGIN_PROMPT_BLOCK = (
-    "\n\nАВТОЗАПУСК ПРИ ВКЛЮЧЕНИИ ПК:\n"
-    "- Если пользователь просит добавить тебя в автозагрузку или включаться"
-    " при запуске компьютера/Windows — выведи СТРОГО ТОЛЬКО тег [AUTOSTART_ON]"
-    " без единого слова от себя!\n"
-    "- Если пользователь просит убрать тебя из автозагрузки или отключить"
-    " автозапуск — выведи СТРОГО ТОЛЬКО тег [AUTOSTART_OFF] без единого слова"
-    " от себя!\n"
-    "- Если пользователь спрашивает, стоишь ли ты в автозагрузке или включён"
-    " ли автозапуск — выведи СТРОГО ТОЛЬКО тег [AUTOSTART_STATUS] без единого"
-    " слова от себя!\n"
-)
-
-
-def _inject_prompt_rules() -> bool:
-  if not os.path.exists(PROMPT_FILE):
-    return False
-  try:
-    with open(PROMPT_FILE, "r", encoding="utf-8") as f:
-      content = f.read()
-
-    if (
-        "[AUTOSTART_ON]" in content
-        and "[AUTOSTART_OFF]" in content
-        and "[AUTOSTART_STATUS]" in content
-    ):
-      return True
-
-    with open(PROMPT_FILE, "w", encoding="utf-8") as f:
-      f.write(content.rstrip() + PLUGIN_PROMPT_BLOCK)
-    return True
-  except Exception:
-    return False
-
 
 def _ensure_prompt_rules_worker():
   if _inject_prompt_rules():
