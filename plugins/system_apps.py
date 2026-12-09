@@ -22,6 +22,7 @@ SKILL_HELP = (
         "• «Выполни в терминале <команда>» — запуск команды в консоли",
         "• «Закрой <программа>» — завершение процесса",
         "• «Заблокируй экран / выключи / перезагрузи компьютер» — питание ПК",
+        "• «Перезапустись / перезагрузи себя» — перезапуск помощника",
     ],
 )
 
@@ -50,7 +51,9 @@ SYSTEM_PROMPT_RULES = f"""{PROMPT_BLOCK_START}
 4. ЗАКРЫТЬ ПРОГРАММУ: [APP_CLOSE: имя_процесса]
    - Например: [APP_CLOSE: notepad] или [APP_CLOSE: chrome]
 5. ПИТАНИЕ И БЛОКИРОВКА ПК: [SYS_POWER: действие]
-   - Доступные действия: lock (блокировка экрана), sleep (спящий режим), reboot (перезагрузка), shutdown (выключение), cancel (отмена выключения/перезагрузки).
+   - Доступные действия: lock (блокировка экрана), sleep (спящий режим), reboot (перезагрузка ПК), shutdown (выключение ПК), cancel (отмена выключения/перезагрузки).
+6. ПЕРЕЗАПУСК САМОГО ПОМОЩНИКА (ЕВЫ): [EVA_RESTART]
+   - Используй ТОЛЬКО когда пользователь просит перезапустить или перезагрузить именно тебя («перезапустись», «перезагрузи себя», «перезапусти Еву»). НЕ используй [SYS_POWER: reboot] для перезапуска самой программы!
 {PROMPT_BLOCK_END}"""
 
 APP_ALIASES = {
@@ -212,7 +215,11 @@ def _open_app(raw_target):
 
   low = target.lower()
   mapped = APP_ALIASES.get(low, target)
-  ru_label = _to_ru_name(mapped) if _to_ru_name(mapped) != "программу" else _to_ru_name(target)
+  ru_label = (
+      _to_ru_name(mapped)
+      if _to_ru_name(mapped) != "программу"
+      else _to_ru_name(target)
+  )
 
   try:
     if mapped in ("cmd", "powershell", "wt"):
@@ -323,8 +330,50 @@ def _power_action(action):
     return "Не удалось выполнить действие."
 
 
+def _restart_eva():
+  def _worker():
+    try:
+      speak_fn = getattr(sys, "_eva_speak_sync", None)
+      if callable(speak_fn):
+        speak_fn("Перезапускаюсь.")
+      else:
+        time.sleep(0.5)
+    except Exception:
+      pass
+
+    try:
+      no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+      if getattr(sys, "frozen", False):
+        target_cmd = f'start "" "{sys.executable}"'
+      else:
+        py_exe = sys.executable
+        pyw_exe = re.sub(
+            r"python\.exe$", "pythonw.exe", py_exe, flags=re.IGNORECASE
+        )
+        if os.path.exists(pyw_exe):
+          py_exe = pyw_exe
+        main_script = os.path.join(BASE_DIR, "assistant.py")
+        target_cmd = f'start "" "{py_exe}" "{main_script}"'
+
+      subprocess.Popen(
+          f"cmd.exe /c timeout /t 1 /nobreak > nul && {target_cmd}",
+          cwd=BASE_DIR,
+          shell=True,
+          creationflags=no_win,
+      )
+      print("🔄 Перезапуск Евы...")
+    except Exception as e:
+      print(f"[Ошибка перезапуска Евы]: {e}")
+      return
+
+    os._exit(0)
+
+  threading.Thread(target=_worker, daemon=True).start()
+  return ""
+
+
 def execute_tag(tag_name, arg=""):
-  """Исполняет системные теги [APP_OPEN], [CMD_RUN], [CMD_SILENT], [APP_CLOSE], [SYS_POWER]."""
+  """Исполняет системные теги [APP_OPEN], [CMD_RUN], [CMD_SILENT], [APP_CLOSE], [SYS_POWER], [EVA_RESTART]."""
   if tag_name == "APP_OPEN":
     return _open_app(arg)
   if tag_name == "CMD_RUN":
@@ -335,4 +384,6 @@ def execute_tag(tag_name, arg=""):
     return _close_app(arg)
   if tag_name == "SYS_POWER":
     return _power_action(arg)
+  if tag_name == "EVA_RESTART":
+    return _restart_eva()
   return False
