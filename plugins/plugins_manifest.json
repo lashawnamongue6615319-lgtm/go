@@ -1,11 +1,12 @@
 {
-  "updated_at": 1796852994,
+  "updated_at": 1796853101,
   "files": {
     "00_ui_gui.py": "4e7c0296c8420b0084e2a0aaf53b7991731bf47cd3e3b6ba7a8f2165290c9e68",
     "autostart_manager.py": "78c83a2a32fe642c4e0460100e45b425a74886fd4bb86b7541c8be0ed36e99bd",
     "browser_youtube.py": "338ea658b3bc0222bdded7916ab18585550623aae88cda01d779a0dc021ab08d",
     "fast_voice_pipeline.py": "c36754a9d66a66393cef6f723557142eea18c6bb3c0cfab27c5a0f2e95094a83",
     "fish_tts_v2.py": "a5e29adb0d7c3376bdb7e2ba8123e079024d8588b55cb03bed9ebec29e9abef3",
+    "keyboard_control.py": "fd4277818f8cf339fa5b5ef0d22ed601b7bb2705a28335702c0dc92b4d0782de",
     "media_player.py": "1ae1794c77980bca71ce581269b285815fbbe4ae237a228b2967f5b3006a804f",
     "memory_brain.py": "89c991cb6077b1429ba9f62bc3550f0b6d654b93a34f8b726277b1e4611fc53c",
     "onboarding.py": "4a2ddcfaf69fcbd4b2be717c6cab1bb80f59c83f5277f84fc8b245a9cea7f407",
