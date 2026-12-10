@@ -120,17 +120,14 @@ def execute_tag(tag_name, arg=""):
 
     if tag in ("TIME_NOW", "CURRENT_TIME", "GET_TIME"):
         reply = _format_time(now)
-        _speak(reply)
         return reply
 
     if tag in ("DATE_NOW", "CURRENT_DATE", "GET_DATE", "DAY_NOW"):
         reply = _format_date(now)
-        _speak(reply)
         return reply
 
     if tag in ("DATETIME_NOW", "DATE_TIME", "NOW"):
         reply = _format_datetime(now)
-        _speak(reply)
         return reply
 
     return None
