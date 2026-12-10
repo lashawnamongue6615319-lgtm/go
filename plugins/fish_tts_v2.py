@@ -353,6 +353,16 @@ def speak_fish_sync(text: str, retry: bool = True) -> bool:
   audio_q: queue.Queue = queue.Queue(maxsize=64)
   first_chunk_ok = threading.Event()
   error_flag = threading.Event()
+  status_holder = {"switched_free": False}
+  # ... внутри _producer:
+  # _stream_sentence_to_queue(client, headers, sent, audio_q, first_chunk_ok, error_flag, status_holder)
+
+  if error_flag.is_set() or not first_chunk_ok.is_set():
+    if status_holder["switched_free"] and not _stop_event.is_set():
+      return speak_fish_sync(text, retry=retry)
+    if retry and not _stop_event.is_set():
+      return speak_fish_sync(text, retry=False)
+    return False
 
   def _producer():
     try:
