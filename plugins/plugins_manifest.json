@@ -1,5 +1,5 @@
 {
-  "updated_at": 1796910981,
+  "updated_at": 1796911535,
   "files": {
     "00_ui_gui.py": "b6a24f9e13562d5ee9ff4ac336d27c73f2b0b45f9547b25d6c4ae3dbcf9d8d2d",
     "assistant_name.py": "20387c3371a8fab001b2136e76401a58683e3d2bd769f27adbc79653afd5098f",
@@ -7,7 +7,7 @@
     "browser_youtube.py": "338ea658b3bc0222bdded7916ab18585550623aae88cda01d779a0dc021ab08d",
     "datetime_info.py": "1af34414b8638a77ab413b9b097345d3bcadfded1eb647e67f8b55c49944cce3",
     "fast_voice_pipeline.py": "c36754a9d66a66393cef6f723557142eea18c6bb3c0cfab27c5a0f2e95094a83",
-    "fish_tts_v2.py": "c7cbced25487f4f80807c1f14acb0590a162efb70394ff7d248bb1032cca27f9",
+    "fish_tts_v2.py": "6fb9e7555fa039a85c31bb565e713841a58309e558511806151f593eac49233b",
     "keyboard_control.py": "fd4277818f8cf339fa5b5ef0d22ed601b7bb2705a28335702c0dc92b4d0782de",
     "media_player.py": "1ae1794c77980bca71ce581269b285815fbbe4ae237a228b2967f5b3006a804f",
     "memory_brain.py": "92a1b27bd8b93e7d118da78384e47eeeef813e067e09a612de7a68bc7ac99c7e",
