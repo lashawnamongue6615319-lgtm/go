@@ -364,7 +364,8 @@ class EvaGUI:
     self.root.configure(bg=BG_COLOR)
     self.root.geometry("460x620")
     self.root.minsize(400, 500)
-
+    self._last_eva_line = ""
+    self._last_eva_ts = 0.0
     self._active_deadline = 0.0
     self._skills_win = None
 
@@ -731,7 +732,12 @@ class EvaGUI:
         self.refresh_balance_async()
       clean = "🌐 Прокси переключён"
       low = clean.lower()
-
+    if low.startswith("ева:"):
+      now = time.time()
+      if clean == self._last_eva_line and (now - self._last_eva_ts) < 2.0:
+        return
+      self._last_eva_line = clean
+      self._last_eva_ts = now
     elif "подключено модулей исполнения:" in low:
       m = re.search(r"подключено модулей исполнения:\s*(\d+)", low)
       if m:
