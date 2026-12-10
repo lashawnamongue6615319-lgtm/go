@@ -1,3 +1,4 @@
+import asyncio
 import ctypes
 import os
 import queue
@@ -8,7 +9,6 @@ import time
 import webbrowser
 import httpx
 import sounddevice as sd
-import asyncio
 
 if getattr(sys, "frozen", False):
   BASE_DIR = os.path.dirname(sys.executable)
@@ -29,6 +29,27 @@ FISH_MODEL = "s1"
 SAMPLE_RATE = 24000
 
 SKILL_HELP = ()
+
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F600-\U0001F64F"
+    "\U0001F300-\U0001F5FF"
+    "\U0001F680-\U0001F6FF"
+    "\U0001F1E0-\U0001F1FF"
+    "\U0001F900-\U0001F9FF"
+    "\U0001FA70-\U0001FAFF"
+    "\u2600-\u26FF"
+    "\u2700-\u27BF"
+    "\uFE0F"
+    "\u200D"
+    "]+",
+    flags=re.UNICODE,
+)
+
+
+def _strip_emojis(text: str) -> str:
+  cleaned = _EMOJI_RE.sub("", text)
+  return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
 def _ensure_prompt_rules():
@@ -81,11 +102,10 @@ def _ensure_prompt_rules():
         " «скопировал» или «ключ готов» при настройке голоса) выведи СТРОГО"
         " ТОЛЬКО тег [FISH_VOICE] без единого слова от себя.\n\nПРАВИЛО"
         " ОФОРМЛЕНИЯ ТЕКСТА (СТРОГО):\n- В обычном общении на ПК категорически"
-        " ЗАПРЕЩЕНО использовать любые эмодзи и смайлики (например, 😊, 👍,"
-        " ❤️ и т.п.) — пиши только чистым текстом.\n- Исключение: смайлики и"
-        " эмодзи РАЗРЕШЕНЫ только тогда, когда ты отвечаешь на входящее"
-        " сообщение с префиксом [СООБЩЕНИЕ ИЗ TELEGRAM С ТЕЛЕФОНА"
-        " ПОЛЬЗОВАТЕЛЯ]:."
+        " ЗАПРЕЩЕНО использовать любые эмодзи и смайлики — пиши только чистым"
+        " текстом.\n- Исключение: смайлики и эмодзи РАЗРЕШЕНЫ только тогда,"
+        " когда ты отвечаешь на входящее сообщение с префиксом [СООБЩЕНИЕ ИЗ"
+        " TELEGRAM С ТЕЛЕФОНА ПОЛЬЗОВАТЕЛЯ]:."
     )
 
     with open(PROMPT_FILE, "w", encoding="utf-8") as f:
@@ -135,6 +155,8 @@ def _save_fish_key(api_key: str):
       f.write(api_key.strip())
   except Exception:
     pass
+
+
 def _read_clipboard_text() -> str:
   user32 = ctypes.windll.user32
   kernel32 = ctypes.windll.kernel32
@@ -155,8 +177,6 @@ def _read_clipboard_text() -> str:
     finally:
       user32.CloseClipboard()
   return text.strip()
-
-
 def _extract_voice_id(text: str) -> str:
   match = re.search(r"\b([a-fA-F0-9]{32})\b", text.strip())
   return match.group(1).lower() if match else ""
@@ -243,6 +263,8 @@ def _split_sentences(text: str) -> list[str]:
   if buf:
     result.append(buf)
   return result if result else [text.strip()]
+
+
 def _stream_sentence_to_queue(
     client: httpx.Client,
     headers: dict,
@@ -360,24 +382,28 @@ def speak_fish_sync(text: str, retry: bool = True) -> bool:
 
   return True
 
+
 def _global_fish_speak(clean_text: str):
   if getattr(sys, "_eva_onboarding_active", False):
     return
-  if clean_text:
-    print(f"Ева: {clean_text}", flush=True)
-    speak_fish_sync(clean_text)
+  display_text = _strip_emojis(clean_text or "")
+  if display_text:
+    print(f"Ева: {display_text}", flush=True)
+    speak_fish_sync(display_text)
 
 
 async def _global_fish_speak_async(clean_text: str):
   if getattr(sys, "_eva_onboarding_active", False):
     return
-  if clean_text:
-    print(f"Ева: {clean_text}", flush=True)
-    await asyncio.to_thread(speak_fish_sync, clean_text)
+  display_text = _strip_emojis(clean_text or "")
+  if display_text:
+    print(f"Ева: {display_text}", flush=True)
+    await asyncio.to_thread(speak_fish_sync, display_text)
 
 
 sys._eva_speak_sync = _global_fish_speak
 sys._eva_onboarding_speak = speak_fish_sync
+
 
 def _wait_and_save_fish_key():
   global _waiting_for_key
@@ -396,7 +422,7 @@ def _wait_and_save_fish_key():
               "Ключ сохранён! Теперь скопируй идентификатор нужного голоса"
               " и скажи: Смени голос."
           )
-          print(f"🔑 {msg}", flush=True)
+          print(f"[Голос] {msg}", flush=True)
           speak_fish_sync(msg)
           return
       except Exception:
@@ -429,7 +455,7 @@ def execute_tag(tag_name: str, arg: str = ""):
       sd.stop()
     except Exception:
       pass
-    print("🤫 Ева замолчала.", flush=True)
+    print("[Голос] Ева замолчала.", flush=True)
     return True
 
   elif tag_name in ("FISH_VOICE", "FISH_HELP"):
@@ -441,7 +467,7 @@ def execute_tag(tag_name: str, arg: str = ""):
             "Ключ сохранён! Теперь скопируй идентификатор нужного голоса"
             " и скажи: Смени голос."
         )
-        print(f"🔑 {msg}", flush=True)
+        print(f"[Голос] {msg}", flush=True)
         speak_fish_sync(msg)
         return True
 
@@ -449,8 +475,9 @@ def execute_tag(tag_name: str, arg: str = ""):
           "Я открыла сайт. Зарегистрируйся, создай и скопируй"
           " ключ доступа — я сразу его добавлю."
       )
-      print(f"🔑 {ask_key_msg}", flush=True)
+      print(f"[Голос] {ask_key_msg}", flush=True)
       webbrowser.open(FISH_HOME_URL)
+      threading.Thread(target=_wait_and_save_fish_key, daemon=True).start()
       return True
 
     new_id = _extract_voice_id(arg) if arg else ""
@@ -460,14 +487,14 @@ def execute_tag(tag_name: str, arg: str = ""):
     if new_id:
       FISH_VOICE_ID = new_id
       _save_voice(new_id)
-      print(f"🎙️ Готово! Установлен новый голос: {new_id}", flush=True)
+      print(f"[Голос] Готово! Установлен новый голос: {new_id}", flush=True)
       speak_fish_sync("Готово, новый голос применён!")
       return True
     else:
       ask_id_msg = (
           "Скопируй идентификатор нужного голоса и скажи: Смени голос."
       )
-      print(f"🎙️ {ask_id_msg}", flush=True)
+      print(f"[Голос] {ask_id_msg}", flush=True)
       speak_fish_sync(ask_id_msg)
       return True
 
