@@ -217,8 +217,8 @@ def _get_proxy() -> str | None:
   return None
 
 
-def _get_http_client(force_reset: bool = False) -> httpx.Client:
-  proxy_url = _get_proxy()
+def _get_http_client(force_reset: bool = False, ignore_proxy: bool = False) -> httpx.Client:
+  proxy_url = None if ignore_proxy else _get_proxy()
   with _client_lock:
     if (
         force_reset
@@ -234,7 +234,7 @@ def _get_http_client(force_reset: bool = False) -> httpx.Client:
       _client_cache["proxy"] = proxy_url
       _client_cache["client"] = httpx.Client(
           proxy=proxy_url,
-          timeout=httpx.Timeout(connect=3.5, read=15.0, write=5.0, pool=3.5),
+          timeout=httpx.Timeout(connect=5.0, read=18.0, write=5.0, pool=5.0),
           follow_redirects=True,
       )
     return _client_cache["client"]
@@ -338,7 +338,7 @@ def speak_fish_sync(text: str, retry: bool = True) -> bool:
 
   def _producer():
     try:
-      client = _get_http_client(force_reset=not retry)
+      client = _get_http_client(force_reset=not retry, ignore_proxy=not retry)
       for sent in sentences:
         if _stop_event.is_set() or error_flag.is_set():
           break
