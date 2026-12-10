@@ -1,8 +1,10 @@
+import json
 import os
 import re
 import sys
 import threading
 import time
+from datetime import datetime
 import httpx
 from openai import OpenAI
 
@@ -11,6 +13,7 @@ if getattr(sys, "frozen", False):
 else:
   BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+BRAIN_FILE = os.path.join(BASE_DIR, "brain.json")
 LEARNED_FILE = os.path.join(BASE_DIR, "learned_skills.txt")
 KNOWLEDGE_FILE = os.path.join(BASE_DIR, "knowledge.txt")
 PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
@@ -18,13 +21,14 @@ KEY_FILE = os.path.join(BASE_DIR, "API_KEY.txt")
 PROXY_FILE = os.path.join(BASE_DIR, "PROXY.txt")
 API_URL = "https://openrouter.ai" + "/api/v1"
 
+_BRAIN_LOCK = threading.Lock()
+_LAST_BRAIN_MTIME = 0.0
+
 SKILL_HELP = (
     "ПАМЯТЬ И САМООБУЧЕНИЕ",
     [
-        "• «Запомни, что...» — сохранить факт в долговременную память",
-        "• «Забудь про...» — удалить факт из памяти",
-        "• «Запомни правило: когда я говорю X, делай Y» — обучить новому навыку или связке команд",
-        "• «Забудь правило про...» — удалить выученное правило",
+        "• «Запомни, что...» или «Запиши правило...» — сохранить в единую память",
+        "• «Забудь про...» или «Удали правило...» — удалить из памяти",
     ],
 )
 
@@ -32,11 +36,9 @@ PROMPT_BLOCK_START = "# === MEMORY_BRAIN_RULES ==="
 PROMPT_BLOCK_END = "# === END_MEMORY_BRAIN_RULES ==="
 
 MEMORY_PROMPT_RULES = f"""{PROMPT_BLOCK_START}
-ДОЛГОВРЕМЕННАЯ ПАМЯТЬ И САМООБУЧЕНИЕ (КРИТИЧЕСКИ ВАЖНО):
-1. ЗАПОМНИТЬ ФАКТ: Если пользователь просит запомнить личную информацию, предпочтение, имя, пароль, настройку или факт («запомни, что...», «запиши в память...») — ОБЯЗАТЕЛЬНО выведи тег [REMEMBER: краткий факт] и коротко подтверди. Никогда не говори «запомнила» без этого тега!
-2. ЗАБЫТЬ ФАКТ: Если пользователь просит забыть или удалить факт из памяти («забудь, что...», «удали из памяти...») — ОБЯЗАТЕЛЬНО выведи тег [FORGET: ключевое слово] и подтверди.
-3. САМООБУЧЕНИЕ И ПРАВИЛА (МАКРОСЫ): Если пользователь просит запомнить правило поведения, команду или связку действий («запомни правило...», «научись...», «когда я говорю X, делай Y», «сделай и запомни правило») — ОБЯЗАТЕЛЬНО выведи тег [TRAIN: подробное описание правила с указанием нужных тегов действий] и подтверди. Если пользователь просил «сделай и запомни», выведи И теги самого действия, И тег [TRAIN: ...].
-4. УДАЛИТЬ ПРАВИЛО: Если пользователь просит забыть правило или навык («забудь правило про...», «удали правило...») — ОБЯЗАТЕЛЬНО выведи тег [UNTRAIN: ключевое слово] и подтверди.
+ЕДИНАЯ ДОЛГОВРЕМЕННАЯ ПАМЯТЬ И ПРАВИЛА (КРИТИЧЕСКИ ВАЖНО):
+1. ЗАПОМНИТЬ ЛЮБОЙ ФАКТ ИЛИ ПРАВИЛО: Если пользователь просит запомнить личную информацию, предпочтение, настройку, факт или правило поведения/команду («запомни...», «запиши...», «научись...», «когда я говорю X, делай Y», «сделай и запомни») — ОБЯЗАТЕЛЬНО выведи тег [REMEMBER: краткий факт или чёткое правило с нужными тегами действий] и коротко подтверди по-русски. Никогда не говори «запомнила» без этого тега! Если пользователь просил «сделай и запомни», выведи И теги самого действия, И тег [REMEMBER: ...].
+2. ЗАБЫТЬ ФАКТ ИЛИ ПРАВИЛО: Если пользователь просит забыть или удалить что-то из памяти или правил («забудь...», «удали из памяти...», «удали правило...») — ОБЯЗАТЕЛЬНО выведи тег [FORGET: ключевое слово] и коротко подтверди.
 {PROMPT_BLOCK_END}"""
 
 STOP_WORDS = {
@@ -46,8 +48,154 @@ STOP_WORDS = {
     "это", "то", "все", "всё", "мой", "моя", "мое", "моё", "мои",
     "мою", "моем", "моём", "меня", "мне", "мной", "тебя", "тебе",
     "пользователь", "пользователя", "пользователю", "пользователем",
-    "ева", "еву", "еве", "евой", "забудь", "удали", "сотри", "правило", "факт"
+    "ева", "еву", "еве", "евой", "забудь", "удали", "сотри", "правило", "факт",
 }
+
+TECH_PREFIXES = (
+    "APP_PATH_",
+    "TG_BOT_TOKEN:",
+    "TG_OWNER_ID:",
+    "EVA_TURBO_MODE",
+    "EVA_MIC_OFF",
+    "WEB_ENGINE:",
+    "SEARCH_ENGINE:",
+)
+
+
+def _is_tech_line(line):
+  stripped = line.strip()
+  if not stripped or stripped.startswith("#"):
+    return True
+  return any(stripped.startswith(p) for p in TECH_PREFIXES)
+
+
+def _load_brain_unlocked():
+  if os.path.exists(BRAIN_FILE):
+    try:
+      with open(BRAIN_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+      if isinstance(data, dict) and isinstance(data.get("memory"), list):
+        data.setdefault("settings", {})
+        return data
+    except Exception:
+      pass
+  return {"memory": [], "settings": {}}
+
+
+def _sync_mirror_files_unlocked(data):
+  global _LAST_BRAIN_MTIME
+  tech_lines = []
+  if os.path.exists(KNOWLEDGE_FILE):
+    try:
+      with open(KNOWLEDGE_FILE, "r", encoding="utf-8") as f:
+        for raw in f:
+          s = raw.strip()
+          if s and not s.startswith("- ") and _is_tech_line(s):
+            tech_lines.append(s)
+    except Exception:
+      pass
+
+  memory_lines = [
+      f"- {item['text'].strip()}"
+      for item in data.get("memory", [])
+      if isinstance(item, dict) and item.get("text", "").strip()
+  ]
+
+  out_lines = []
+  if tech_lines:
+    out_lines.extend(tech_lines)
+  if memory_lines:
+    if out_lines:
+      out_lines.append("")
+    out_lines.extend(memory_lines)
+
+  new_knowledge = "\n".join(out_lines) + ("\n" if out_lines else "")
+  try:
+    old_knowledge = ""
+    if os.path.exists(KNOWLEDGE_FILE):
+      with open(KNOWLEDGE_FILE, "r", encoding="utf-8") as f:
+        old_knowledge = f.read()
+    if old_knowledge != new_knowledge:
+      with open(KNOWLEDGE_FILE, "w", encoding="utf-8") as f:
+        f.write(new_knowledge)
+  except Exception:
+    pass
+
+  if os.path.exists(LEARNED_FILE):
+    try:
+      with open(LEARNED_FILE, "r", encoding="utf-8") as f:
+        old_learned = f.read()
+      if old_learned.strip():
+        with open(LEARNED_FILE, "w", encoding="utf-8") as f:
+          f.write("")
+    except Exception:
+      pass
+
+  if os.path.exists(BRAIN_FILE):
+    try:
+      _LAST_BRAIN_MTIME = os.path.getmtime(BRAIN_FILE)
+    except Exception:
+      pass
+def _save_brain_unlocked(data):
+  for idx, item in enumerate(data.get("memory", []), start=1):
+    item["id"] = idx
+  with open(BRAIN_FILE, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False, indent=2)
+  _sync_mirror_files_unlocked(data)
+
+
+def _migrate_legacy_files():
+  with _BRAIN_LOCK:
+    data = _load_brain_unlocked()
+    existing_low = {
+        item.get("text", "").strip().lower()
+        for item in data["memory"]
+        if isinstance(item, dict)
+    }
+    changed = False
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    for src_file, kind in ((KNOWLEDGE_FILE, "fact"), (LEARNED_FILE, "rule")):
+      if not os.path.exists(src_file):
+        continue
+      try:
+        with open(src_file, "r", encoding="utf-8") as f:
+          for raw in f:
+            s = raw.strip()
+            if not s or _is_tech_line(s):
+              continue
+            clean = s[2:].strip() if s.startswith("- ") else s
+            if clean and clean.lower() not in existing_low:
+              data["memory"].append({
+                  "id": len(data["memory"]) + 1,
+                  "type": kind,
+                  "text": clean,
+                  "created_at": now_str,
+              })
+              existing_low.add(clean.lower())
+              changed = True
+      except Exception:
+        pass
+
+    if changed or not os.path.exists(BRAIN_FILE):
+      _save_brain_unlocked(data)
+    else:
+      _sync_mirror_files_unlocked(data)
+
+
+def _watch_brain_worker():
+  global _LAST_BRAIN_MTIME
+  while True:
+    time.sleep(3)
+    try:
+      if os.path.exists(BRAIN_FILE):
+        mtime = os.path.getmtime(BRAIN_FILE)
+        if mtime != _LAST_BRAIN_MTIME:
+          with _BRAIN_LOCK:
+            data = _load_brain_unlocked()
+            _sync_mirror_files_unlocked(data)
+    except Exception:
+      pass
 
 
 def _sync_prompt_rules():
@@ -75,7 +223,9 @@ def _sync_prompt_rules():
     time.sleep(2)
 
 
+_migrate_legacy_files()
 threading.Thread(target=_sync_prompt_rules, daemon=True).start()
+threading.Thread(target=_watch_brain_worker, daemon=True).start()
 
 
 def _get_proxy():
@@ -90,24 +240,6 @@ def _get_proxy():
   return None
 
 
-def get_learned_rules():
-  if os.path.exists(LEARNED_FILE):
-    try:
-      with open(LEARNED_FILE, "r", encoding="utf-8") as f:
-        return f.read().strip()
-    except Exception:
-      pass
-  return ""
-
-
-def get_knowledge():
-  if os.path.exists(KNOWLEDGE_FILE):
-    try:
-      with open(KNOWLEDGE_FILE, "r", encoding="utf-8") as f:
-        return f.read().strip()
-    except Exception:
-      pass
-  return ""
 def _get_stems(text):
   words = re.findall(r"[а-яёa-z0-9]{2,}", text.lower())
   stems = set()
@@ -121,40 +253,6 @@ def _get_stems(text):
     else:
       stems.add(w)
   return stems
-
-
-def _smart_remove_lines(file_path, query):
-  if not os.path.exists(file_path):
-    return 0
-  query_stems = _get_stems(query)
-  if not query_stems:
-    query_stems = {query.strip().lower()}
-
-  with open(file_path, "r", encoding="utf-8") as f:
-    lines = f.readlines()
-
-  scored_lines = []
-  max_score = 0
-  for idx, line in enumerate(lines):
-    line_low = line.lower()
-    score = sum(
-        1 for st in query_stems if re.search(r"\b" + re.escape(st), line_low)
-    )
-    scored_lines.append((idx, line, score))
-    if score > max_score:
-      max_score = score
-
-  if max_score == 0:
-    return 0
-
-  new_lines = [line for _, line, score in scored_lines if score < max_score]
-  removed_count = len(lines) - len(new_lines)
-
-  if removed_count > 0:
-    with open(file_path, "w", encoding="utf-8") as f:
-      f.writelines(new_lines)
-
-  return removed_count
 
 
 def _compress_rule_with_ai(raw_instruction):
@@ -205,57 +303,78 @@ def _compress_rule_with_ai(raw_instruction):
   return raw_instruction
 
 
+def _add_memory_entry(raw_text, is_rule=False):
+  text = raw_text.strip()
+  if not text:
+    return
+  has_tags = bool(re.search(r"\[[A-Z0-9_]+(?::[^\]]*)?\]", text))
+  if is_rule or has_tags:
+    text = _compress_rule_with_ai(text)
+    kind = "rule"
+  else:
+    kind = "fact"
+
+  with _BRAIN_LOCK:
+    data = _load_brain_unlocked()
+    existing_low = {
+        item.get("text", "").strip().lower()
+        for item in data["memory"]
+        if isinstance(item, dict)
+    }
+    if text.lower() not in existing_low:
+      data["memory"].append({
+          "id": len(data["memory"]) + 1,
+          "type": kind,
+          "text": text,
+          "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+      })
+      _save_brain_unlocked(data)
+      print(f"🧠 Ева сохранила в brain.json ({kind}): {text}")
+
+
+def _remove_memory_entry(query):
+  kw = query.strip()
+  if not kw:
+    return 0
+  query_stems = _get_stems(kw) or {kw.lower()}
+
+  with _BRAIN_LOCK:
+    data = _load_brain_unlocked()
+    items = data.get("memory", [])
+    if not items:
+      return 0
+
+    scored = []
+    max_score = 0
+    for item in items:
+      line_low = item.get("text", "").lower()
+      score = sum(
+          1 for st in query_stems if re.search(r"\b" + re.escape(st), line_low)
+      )
+      scored.append((item, score))
+      if score > max_score:
+        max_score = score
+
+    if max_score == 0:
+      return 0
+
+    kept = [item for item, score in scored if score < max_score]
+    removed = len(items) - len(kept)
+    if removed > 0:
+      data["memory"] = kept
+      _save_brain_unlocked(data)
+    return removed
+
+
 def execute_tag(tag_name, arg=""):
-  """Исполняет теги памяти [REMEMBER: факт], [FORGET: слово], [TRAIN: правило], [UNTRAIN: слово]."""
-  if tag_name == "REMEMBER":
-    fact = arg.strip()
-    if not fact:
-      return True
-    current = get_knowledge()
-    if fact.lower() not in current.lower():
-      try:
-        with open(KNOWLEDGE_FILE, "a", encoding="utf-8") as f:
-          f.write(f"- {fact}\n")
-        print(f"🧠 Ева обновила память: {fact}")
-      except Exception as e:
-        print(f"[Ошибка записи памяти]: {e}")
+  """Исполняет теги единой памяти [REMEMBER], [TRAIN], [FORGET], [UNTRAIN]."""
+  if tag_name in ("REMEMBER", "TRAIN"):
+    _add_memory_entry(arg, is_rule=(tag_name == "TRAIN"))
     return True
 
-  if tag_name == "FORGET":
-    kw = arg.strip()
-    if not kw:
-      return True
-    try:
-      removed = _smart_remove_lines(KNOWLEDGE_FILE, kw)
-      print(f"🧠 Ева обновила память: удалено фактов ({removed})")
-    except Exception as e:
-      print(f"[Ошибка удаления из knowledge.txt]: {e}")
-    return True
-
-  if tag_name == "TRAIN":
-    raw_rule = arg.strip()
-    if not raw_rule:
-      return True
-    structured_rule = _compress_rule_with_ai(raw_rule)
-    current = get_learned_rules()
-    if structured_rule.lower() not in current.lower():
-      try:
-        with open(LEARNED_FILE, "a", encoding="utf-8") as f:
-          f.write(f"- {structured_rule}\n")
-        print(f"🎓 Ева усвоила правило: {structured_rule}")
-      except Exception as e:
-        print(f"[Ошибка записи правила]: {e}")
-    return True
-
-  if tag_name == "UNTRAIN":
-    kw = arg.strip()
-    if not kw:
-      return True
-    try:
-      removed = _smart_remove_lines(LEARNED_FILE, kw)
-      print(f"🎓 Ева обновила навыки: удалено правил ({removed})")
-    except Exception as e:
-      print(f"[Ошибка удаления из learned_skills.txt]: {e}")
+  if tag_name in ("FORGET", "UNTRAIN"):
+    removed = _remove_memory_entry(arg)
+    print(f"🧠 Ева обновила brain.json: удалено записей ({removed})")
     return True
 
   return False
