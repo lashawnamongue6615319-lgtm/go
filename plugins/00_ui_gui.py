@@ -732,16 +732,11 @@ class EvaGUI:
       clean = "🌐 Прокси переключён"
       low = clean.lower()
 
-    elif "подключено модулей исполнения:" in low:
-      m = re.search(r"подключено модулей исполнения:\s*(\d+)", low)
-      if m:
-        clean = f"🔌 Активно модулей: {m.group(1)}"
-        low = clean.lower()
-
     elif (
         low.startswith("[")
         or "socks5://" in low
         or "http://" in low
+        or "подключено модулей исполнения:" in low
         or "настройка микрофона" in low
         or "модуль браузера и youtube подключён" in low
         or "загружено сообщений из памяти:" in low
