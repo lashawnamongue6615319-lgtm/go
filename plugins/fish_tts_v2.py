@@ -1,7 +1,6 @@
-import asyncio
 import ctypes
-import json
 import os
+import queue
 import re
 import sys
 import threading
@@ -9,6 +8,7 @@ import time
 import webbrowser
 import httpx
 import sounddevice as sd
+import asyncio
 
 if getattr(sys, "frozen", False):
   BASE_DIR = os.path.dirname(sys.executable)
@@ -21,10 +21,9 @@ os.makedirs(KEY_DIR, exist_ok=True)
 FISH_KEY_FILE = os.path.join(KEY_DIR, "FISH_API_KEY.txt")
 FISH_VOICE_FILE = os.path.join(KEY_DIR, "fish_voice.txt")
 PROXY_FILE = os.path.join(BASE_DIR, "PROXY.txt")
-BRAIN_FILE = os.path.join(BASE_DIR, "brain.json")
 PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
 
-FISH_HOME_URL = "https://fish." + "audio/ru/"
+FISH_HOME_URL = "https://fish." + "audio/"
 FISH_API_URL = "https://api." + "fish.audio/v1/tts"
 FISH_MODEL = "s1"
 SAMPLE_RATE = 24000
@@ -32,9 +31,8 @@ SAMPLE_RATE = 24000
 SKILL_HELP = (
     "ГОЛОС И ОЗВУЧКА",
     [
-        "• Смени голос — установить скопированный идентификатор или ссылку"
-        " голоса",
-        "• Замолчи — мгновенно остановить текущую озвучку",
+        "• Смени голос / Поменяй голос — применить скопированный голос",
+        "• Замолчи / Тихо — мгновенно остановить речь",
     ],
 )
 
