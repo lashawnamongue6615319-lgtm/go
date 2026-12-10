@@ -47,7 +47,7 @@ API_KEY_FILE = os.path.join(BASE_DIR, "API_KEY.txt")
 PROXY_FILE = os.path.join(BASE_DIR, "PROXY.txt")
 GUI_POS_FILE = os.path.join(BASE_DIR, "gui_window_pos.json")
 PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
-NAME_FILE = os.path.join(BASE_DIR, "assistant_name.txt")
+BRAIN_FILE = os.path.join(BASE_DIR, "brain.json")
 
 BG_COLOR = "#0F172A"
 CARD_BG = "#1E293B"
@@ -118,15 +118,20 @@ threading.Thread(target=_prompt_rules_worker, daemon=True).start()
 
 
 def _get_current_wake_name() -> str:
-  if os.path.exists(NAME_FILE):
+  env_name = os.environ.get("EVA_ASSISTANT_NAME", "").strip()
+  if env_name:
+    return env_name
+  if os.path.exists(BRAIN_FILE):
     try:
-      with open(NAME_FILE, "r", encoding="utf-8") as f:
-        val = f.read().strip()
-        if val:
-          return val
+      with open(BRAIN_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+      saved = data.get("settings", {}).get("ASSISTANT_NAME", "").strip()
+      if saved:
+        return saved
     except Exception:
       pass
   return "Ева"
+
 _orig_ui_listen = sr.Recognizer.listen
 _orig_ui_recognize = sr.Recognizer.recognize_google
 
@@ -360,7 +365,8 @@ class EvaGUI:
 
   def __init__(self):
     self.root = tk.Tk()
-    self.root.title("Ева — Голосовой помощник")
+    self._assistant_name = _get_current_wake_name()
+    self.root.title(f"{self._assistant_name} — Голосовой помощник")
     self.root.configure(bg=BG_COLOR)
     self.root.geometry("460x620")
     self.root.minsize(400, 500)
@@ -400,13 +406,14 @@ class EvaGUI:
     top_row = tk.Frame(header, bg=CARD_BG)
     top_row.pack(fill="x")
 
-    tk.Label(
+    self.title_label = tk.Label(
         top_row,
-        text="✨ Ева",
+        text=f"✨ {self._assistant_name}",
         bg=CARD_BG,
         fg=TEXT_COLOR,
         font=FONT_TITLE,
-    ).pack(side="left")
+    )
+    self.title_label.pack(side="left")
 
     self.balance_label = tk.Label(
         top_row,
@@ -682,6 +689,13 @@ class EvaGUI:
       self._skills_win.destroy()
     self._skills_win = None
 
+  def update_assistant_name(self, new_name: str):
+    self._assistant_name = new_name
+    self.root.title(f"{new_name} — Голосовой помощник")
+    self.title_label.config(text=f"✨ {new_name}")
+    if "Жду имя" in self.status_label.cget("text"):
+      self.status_label.config(text=f"● Статус: Жду имя «{new_name}»...")
+
   def _watch_mic_status(self):
     if os.environ.get("EVA_MIC_OFF") == "1":
       if not self.mic_warning_label.winfo_ismapped():
@@ -696,9 +710,11 @@ class EvaGUI:
   def _tick_timer(self):
     upd_text = getattr(sys, "_eva_updating_status", "")
     if upd_text:
-      self.status_label.config(text=f"● {upd_text}", fg="#38BDF8")
+      self.status_label.config(text=f"● {upd_text}", fg="#FBBF24")
     elif "обновление" in self.status_label.cget("text").lower():
-      self.status_label.config(text="● Статус: Жду имя «Ева»...", fg=MUTED_TEXT)
+      self.status_label.config(
+          text=f"● Статус: Жду имя «{self._assistant_name}»...", fg=MUTED_TEXT
+      )
 
     rem = self._active_deadline - time.time()
     if rem > 0.1:
@@ -723,6 +739,11 @@ class EvaGUI:
     if not clean:
       return
 
+    # --- ВСТАВИТЬ ЭТО ---
+    if clean.startswith("Ева:"):
+      clean = f"{self._assistant_name}:{clean[4:]}"
+    # --------------------
+
     low = clean.lower()
 
     if "переключилась на" in low or "выбран самый быстрый канал:" in low:
@@ -732,11 +753,16 @@ class EvaGUI:
       clean = "🌐 Прокси переключён"
       low = clean.lower()
 
+    elif "подключено модулей исполнения:" in low:
+      m = re.search(r"подключено модулей исполнения:\s*(\d+)", low)
+      if m:
+        clean = f"🔌 Активно модулей: {m.group(1)}"
+        low = clean.lower()
+
     elif (
         low.startswith("[")
         or "socks5://" in low
         or "http://" in low
-        or "подключено модулей исполнения:" in low
         or "настройка микрофона" in low
         or "модуль браузера и youtube подключён" in low
         or "загружено сообщений из памяти:" in low
@@ -754,23 +780,23 @@ class EvaGUI:
       self.status_label.config(text="● Статус: Активный диалог", fg="#4ADE80")
     elif "время активного диалога вышло" in low:
       self._active_deadline = 0.0
-      self.status_label.config(text="● Статус: Жду имя «Ева»...", fg=MUTED_TEXT)
+      self.status_label.config(text=f"● Статус: Жду имя «{self._assistant_name}»...", fg=MUTED_TEXT)
       return
     elif "жду обращения" in low:
       self._active_deadline = 0.0
-      self.status_label.config(text="● Статус: Жду имя «Ева»...", fg=MUTED_TEXT)
+      self.status_label.config(text=f"● Статус: Жду имя «{self._assistant_name}»...", fg=MUTED_TEXT)
     elif low.startswith("вы:"):
       self._active_deadline = 0.0
       self.status_label.config(text="● Статус: Думаю над ответом...", fg="#FBBF24")
       if "что ты умеешь" in low:
         self.open_skills_window()
-    elif low.startswith("ева:"):
+    elif low.startswith(f"{self._assistant_name.lower()}:"):
       self.status_label.config(text="● Статус: Говорю...", fg="#60A5FA")
 
     tag = "sys"
     if clean.startswith("Вы:"):
       tag = "user"
-    elif clean.startswith("Ева:"):
+    elif clean.startswith(f"{self._assistant_name}:"):
       tag = "eva"
     elif any(
         w in low

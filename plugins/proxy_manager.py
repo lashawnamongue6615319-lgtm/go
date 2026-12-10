@@ -15,57 +15,7 @@ else:
   BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PROXY_FILE = os.path.join(BASE_DIR, "PROXY.txt")
-PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
 _CORE_REF = {}
-
-SKILL_HELP = (
-    "УПРАВЛЕНИЕ ПРОКСИ",
-    [
-        "• «Добавь прокси» / «Поставь прокси из буфера» — загрузить прокси из буфера обмена",
-        "• «Проверь прокси» — протестировать список и выбрать самый быстрый",
-        "• «Переключи прокси» / «Очисти прокси» / «Выключи прокси» — управление каналами",
-    ],
-)
-
-_RULE_START = "# === PROXY_MANAGER_RULES ==="
-_RULE_END = "# === END_PROXY_MANAGER_RULES ==="
-
-_PROMPT_RULES = f"""{_RULE_START}
-УПРАВЛЕНИЕ ПРОКСИ (proxy_manager):
-- Ты УМЕЕШЬ читать прокси из буфера обмена Windows через свои теги! Никогда не говори, что у тебя нет доступа к буферу обмена.
-- Если пользователь просит добавить прокси («добавь прокси», «вставь прокси», «прокси из буфера», «загрузи прокси») — выведи СТРОГО ТОЛЬКО тег [PROXY_ADD].
-- Если пользователь просит заменить все прокси на новые из буфера («замени прокси», «поставь новые прокси») — выведи СТРОГО ТОЛЬКО тег [PROXY_SET].
-- Если пользователь просит проверить или протестировать прокси («проверь прокси», «удали нерабочие прокси», «выбери быстрый прокси») — выведи СТРОГО ТОЛЬКО тег [PROXY_CHECK].
-- Если пользователь просит переключить или сменить текущий прокси («переключи прокси», «смени прокси», «следующий прокси») — выведи СТРОГО ТОЛЬКО тег [PROXY_NEXT].
-- Если пользователь просит очистить или удалить все прокси («очисти прокси», «удали все прокси») — выведи СТРОГО ТОЛЬКО тег [PROXY_CLEAR].
-- Если пользователь просит выключить или отключить прокси («выключи прокси», «отключи прокси», «работай без прокси») — выведи СТРОГО ТОЛЬКО тег [PROXY_OFF].
-{_RULE_END}"""
-
-
-def _sync_prompt_rules():
-  for _ in range(30):
-    if os.path.exists(PROMPT_FILE):
-      try:
-        with open(PROMPT_FILE, "r", encoding="utf-8") as f:
-          content = f.read()
-        pattern = re.compile(
-            re.escape(_RULE_START) + r".*?" + re.escape(_RULE_END),
-            re.DOTALL,
-        )
-        if pattern.search(content):
-          new_content = pattern.sub(_PROMPT_RULES, content)
-        else:
-          new_content = content.rstrip() + "\n\n" + _PROMPT_RULES + "\n"
-        if new_content != content:
-          with open(PROMPT_FILE, "w", encoding="utf-8") as f:
-            f.write(new_content)
-        return
-      except Exception:
-        pass
-    time.sleep(2)
-
-
-threading.Thread(target=_sync_prompt_rules, daemon=True).start()
 
 
 def _parse_proxy_line(raw_line: str) -> str:
@@ -129,6 +79,8 @@ def _normalize_proxy_file():
 
 
 _normalize_proxy_file()
+
+
 def on_ready(core: dict):
   global _CORE_REF
   _CORE_REF = core
@@ -200,8 +152,8 @@ def _apply_new_proxies(new_proxies: list[str], replace_all: bool = False):
     with open(PROXY_FILE, "w", encoding="utf-8") as f:
       for item in new_list:
         f.write(item + "\n")
-  except Exception:
-    pass
+  except Exception as e:
+    print(f"[Прокси] Ошибка записи файла: {e}")
 
   core_proxies = _get_core_proxy_list()
   if core_proxies is not None:
@@ -212,6 +164,9 @@ def _apply_new_proxies(new_proxies: list[str], replace_all: bool = False):
 
   if new_list:
     os.environ["EVA_ACTIVE_PROXY"] = new_list[0]
+    print(
+        f"[Прокси] Загружено адресов: {len(new_proxies)}. Активный: {new_list[0]}"
+    )
 
 
 def _clear_all_proxies():
@@ -226,6 +181,7 @@ def _clear_all_proxies():
   if core_proxies is not None:
     core_proxies.clear()
     core_proxies.append(None)
+  print("[Прокси] Все прокси очищены (прямое соединение).")
 
 
 def _switch_to_next_proxy() -> str:
@@ -235,10 +191,9 @@ def _switch_to_next_proxy() -> str:
     core_proxies.append(first)
     active = core_proxies[0]
     os.environ["EVA_ACTIVE_PROXY"] = active or ""
+    print(f"[Прокси] Переключено на: {active or 'прямое соединение'}")
     return active or "прямое соединение"
   return ""
-
-
 def _ping_single_proxy(proxy_url: str) -> tuple[str, float | None]:
   t0 = time.perf_counter()
   try:
@@ -252,6 +207,7 @@ def _ping_single_proxy(proxy_url: str) -> tuple[str, float | None]:
 
 
 def _check_and_sort_proxies() -> str:
+  """Проверяет все прокси, удаляет мёртвые и ставит самый быстрый первым."""
   candidates = []
   if os.path.exists(PROXY_FILE):
     try:
@@ -272,6 +228,7 @@ def _check_and_sort_proxies() -> str:
   if not candidates:
     return "Список прокси пуст, проверять нечего."
 
+  print(f"[Прокси] Проверяю {len(candidates)} шт...")
   working = []
   dead_count = 0
 
@@ -281,8 +238,10 @@ def _check_and_sort_proxies() -> str:
     for p_url, dt in pool.map(_ping_single_proxy, candidates):
       if dt is not None:
         working.append((dt, p_url))
+        print(f"  ✅ {p_url} — {dt:.2f} сек.")
       else:
         dead_count += 1
+        print(f"  ❌ {p_url} — не отвечает (удалён)")
 
   working.sort(key=lambda x: x[0])
   sorted_urls = [u for _, u in working]
@@ -315,6 +274,7 @@ def _check_and_sort_proxies() -> str:
 
   best_dt, best_url = working[0]
   os.environ["EVA_ACTIVE_PROXY"] = best_url
+  print(f"[Прокси] Лучший канал: {best_url} ({best_dt:.2f} сек.)")
 
   return (
       f"Проверила прокси: рабочих {len(working)}, удалено нерабочих"
@@ -383,10 +343,12 @@ def _hotkey_worker():
       if px_list:
         _apply_new_proxies(px_list, replace_all=False)
         if _has_real_api_key():
-          _speak_local(f"Прокси добавлен из буфера, всего {len(px_list)}.")
+          _speak_local(
+              f"Пр+окси доб+авлен из б+уфера, всег+о {len(px_list)}."
+          )
       else:
         if _has_real_api_key():
-          _speak_local("В буфере обмена не найден прокси.")
+          _speak_local("В б+уфере обм+ена не н+айден пр+окси.")
     user32.TranslateMessage(ctypes.byref(msg))
     user32.DispatchMessageW(ctypes.byref(msg))
 
@@ -403,27 +365,25 @@ def execute_tag(tag_name: str, arg: str = ""):
     px_list = _read_clipboard_proxies()
     if px_list:
       _apply_new_proxies(px_list, replace_all=False)
-      return f"Добавила прокси из буфера обмена, всего {len(px_list)}."
-    return "В буфере обмена не найден прокси."
+      return True
+    return False
   elif tag_name == "PROXY_SET":
     px_list = _read_clipboard_proxies()
     if px_list:
       _apply_new_proxies(px_list, replace_all=True)
-      return f"Обновила список прокси из буфера обмена, всего {len(px_list)}."
-    return "В буфере обмена не найден прокси."
+      return True
+    return False
   elif tag_name == "PROXY_NEXT":
-    res = _switch_to_next_proxy()
-    if res:
-      return "Переключила на следующий канал связи."
-    return "В списке больше нет запасных прокси."
+    _switch_to_next_proxy()
+    return True
   elif tag_name == "PROXY_CLEAR":
     _clear_all_proxies()
-    return "Список прокси полностью очищен."
+    return True
   elif tag_name == "PROXY_OFF":
     os.environ["EVA_ACTIVE_PROXY"] = ""
     core_proxies = _get_core_proxy_list()
     if core_proxies is not None:
       core_proxies.clear()
       core_proxies.append(None)
-    return "Прокси отключены, работаю напрямую."
+    return True
   return False
