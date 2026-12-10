@@ -1,5 +1,5 @@
 {
-  "updated_at": 1796912691,
+  "updated_at": 1796913521,
   "files": {
     "00_ui_gui.py": "b6a24f9e13562d5ee9ff4ac336d27c73f2b0b45f9547b25d6c4ae3dbcf9d8d2d",
     "assistant_name.py": "20387c3371a8fab001b2136e76401a58683e3d2bd769f27adbc79653afd5098f",
@@ -19,7 +19,6 @@
     "telegram_bridge.py": "fbf8d23e64e79dc75a85aa8e82b0b516e51a75142fc413d3051731f1ee2b766f",
     "ui_style.py": "1a4e792f54c9bdb25644fbd850059ba94fb814d4750760a6fc7383f8e46c6cb2",
     "voice_dictation.py": "775b171ee2fdc947c14bb4c57f4c0c917cc3f6979315e1720dc41de461108547",
-    "voice_id.py": "39bffefccccf52ca28b3165e5c9c15c96b8b5b8b70c2dafa59b31b2c708228bb",
     "voice_recorder.py": "94cf25c22cc7841e0eba40fb6dfc109a035d5389e6bade218e0c6832ab777e05",
     "zz_system_red_style.py": "4831a5266f58414e560db7e5e7e72dbdc6443df9cfdbbe81bb787ab52945bd4f"
   }
