@@ -1,5 +1,5 @@
 {
-  "updated_at": 1796924208,
+  "updated_at": 1796924231,
   "files": {
     "00_ui_gui.py": "4e7c0296c8420b0084e2a0aaf53b7991731bf47cd3e3b6ba7a8f2165290c9e68",
     "assistant_name.py": "db4b97be3cbe78c1d61cb65ededa13c5e7694fbb71d27943c1393f34c59a4c25",
@@ -9,7 +9,7 @@
     "fish_tts_v2.py": "2d8229a4ab51aa4b0afa43f9d8db04f9e8d056e410c68b59f7140c17783e9e4e",
     "memory_brain.py": "7831a7a99df2ec5a12549ab123130ec75c7823ad5728571b9093a03a7ac6ff7c",
     "onboarding.py": "df393b07e9f372013b39e39e2828f95e0296350af966df64704f302df80a4dfe",
-    "proxy_manager.py": "4c13ce0c3f59cc52a92af86ba7c393bc726d0f71fdc452af4130bdf62f835a48",
+    "proxy_manager.py": "bc112e944e0a9bac3f3e5517f7844a46223f216aaf059d4e518ca6916b7f3c98",
     "skills_guide.py": "c7793ada120c14db3e600ab0828fffd656035c98b8d24e4eb02cc2d6c1b427af",
     "system_apps.py": "8e36cb68d10932e253f2997087e472a46988b1b87528d868a3638b08cc7c52f9",
     "ui_style.py": "1a4e792f54c9bdb25644fbd850059ba94fb814d4750760a6fc7383f8e46c6cb2",
