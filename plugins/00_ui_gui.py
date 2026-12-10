@@ -774,16 +774,6 @@ class EvaGUI:
         )
     ):
       return
-    if not clean:
-      return
-
-    # --- ВСТАВИТЬ ЭТОТ БЛОК ---
-    if "жду обращения" in clean.lower():
-      self.status_label.config(
-          text=f"● Статус: Жду имя «{self._assistant_name}»...", fg=MUTED_TEXT
-      )
-      return
-    # --------------------------
 
     if "слушаю продолжение" in low:
       self._active_deadline = time.time() + 10.0
