@@ -1,5 +1,5 @@
 {
-  "updated_at": 1796924231,
+  "updated_at": 1796924304,
   "files": {
     "00_ui_gui.py": "4e7c0296c8420b0084e2a0aaf53b7991731bf47cd3e3b6ba7a8f2165290c9e68",
     "assistant_name.py": "db4b97be3cbe78c1d61cb65ededa13c5e7694fbb71d27943c1393f34c59a4c25",
@@ -14,7 +14,6 @@
     "system_apps.py": "8e36cb68d10932e253f2997087e472a46988b1b87528d868a3638b08cc7c52f9",
     "ui_style.py": "1a4e792f54c9bdb25644fbd850059ba94fb814d4750760a6fc7383f8e46c6cb2",
     "voice_dictation.py": "775b171ee2fdc947c14bb4c57f4c0c917cc3f6979315e1720dc41de461108547",
-    "voice_id.py": "39bffefccccf52ca28b3165e5c9c15c96b8b5b8b70c2dafa59b31b2c708228bb",
     "voice_recorder.py": "94cf25c22cc7841e0eba40fb6dfc109a035d5389e6bade218e0c6832ab777e05",
     "zz_system_red_style.py": "4831a5266f58414e560db7e5e7e72dbdc6443df9cfdbbe81bb787ab52945bd4f"
   }
