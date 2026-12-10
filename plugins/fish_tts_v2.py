@@ -1,6 +1,7 @@
+import asyncio
 import ctypes
+import json
 import os
-import queue
 import re
 import sys
 import threading
@@ -8,7 +9,6 @@ import time
 import webbrowser
 import httpx
 import sounddevice as sd
-import asyncio
 
 if getattr(sys, "frozen", False):
   BASE_DIR = os.path.dirname(sys.executable)
@@ -21,6 +21,7 @@ os.makedirs(KEY_DIR, exist_ok=True)
 FISH_KEY_FILE = os.path.join(KEY_DIR, "FISH_API_KEY.txt")
 FISH_VOICE_FILE = os.path.join(KEY_DIR, "fish_voice.txt")
 PROXY_FILE = os.path.join(BASE_DIR, "PROXY.txt")
+BRAIN_FILE = os.path.join(BASE_DIR, "brain.json")
 PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
 
 FISH_HOME_URL = "https://fish." + "audio/ru/"
@@ -31,8 +32,9 @@ SAMPLE_RATE = 24000
 SKILL_HELP = (
     "ГОЛОС И ОЗВУЧКА",
     [
-        "• Смени голос / Поменяй голос — применить скопированный голос",
-        "• Замолчи / Тихо — мгновенно остановить речь",
+        "• Смени голос — установить скопированный идентификатор или ссылку"
+        " голоса",
+        "• Замолчи — мгновенно остановить текущую озвучку",
     ],
 )
 
@@ -48,7 +50,7 @@ def _ensure_prompt_rules():
     with open(PROMPT_FILE, "r", encoding="utf-8") as f:
       content = f.read()
 
-    if "FISH_V4_ONLY" in content:
+    if "FISH_V5_INTENT" in content:
       return
 
     cleaned_lines = []
@@ -57,6 +59,7 @@ def _ensure_prompt_rules():
       if line.strip() in (
           "ДОПОЛНИТЕЛЬНЫЙ НАВЫК:",
           "ГОЛОС И FISH AUDIO (НИЧЕГО НЕ ПИШИ ОТ СЕБЯ):",
+          "ГОЛОС И ОЗВУЧКА (НИЧЕГО НЕ ПИШИ ОТ СЕБЯ):",
       ):
         skip_block = True
         continue
@@ -77,25 +80,48 @@ def _ensure_prompt_rules():
 
     base_text = "\n".join(cleaned_lines).rstrip()
     base_text += (
-        "\n\nГОЛОС И FISH AUDIO (НИЧЕГО НЕ ПИШИ ОТ СЕБЯ): <!-- FISH_V4_ONLY"
-        " -->\n- На ЛЮБОЙ вопрос или просьбу о смене/настройке голоса («как"
-        " изменить голос», «как сменить голос», «как поменять голос», «смени"
-        " голос», «поменяй голос», «установи новый голос», «добавь новый"
-        " голос», а также если пользователь говорит «скопировал» или «ключ"
-        " готов» при настройке голоса) выведи СТРОГО ТОЛЬКО тег [FISH_VOICE]"
-        " без единого слова от себя."
+        "\n\nГОЛОС И ОЗВУЧКА (НИЧЕГО НЕ ПИШИ ОТ СЕБЯ): <!-- FISH_V5_INTENT"
+        " -->\n- Если пользователь просит сменить, настроить или установить"
+        " голос озвучки, спрашивает как поменять голос или сообщает что"
+        " скопировал ключ или голос из буфера, выведи СТРОГО ТОЛЬКО тег"
+        " [FISH_VOICE] без единого слова от себя."
     )
 
     with open(PROMPT_FILE, "w", encoding="utf-8") as f:
       f.write(base_text + "\n")
-  except Exception:
-    pass
+  except Exception as e:
+    print(f"[FISH_TTS] Ошибка обновления правил промпта: {e}", flush=True)
 
 
 threading.Thread(target=_ensure_prompt_rules, daemon=True).start()
 
 
+def _read_brain_setting(key: str) -> str:
+  if not os.path.exists(BRAIN_FILE):
+    return ""
+  try:
+    with open(BRAIN_FILE, "r", encoding="utf-8") as f:
+      data = json.load(f)
+    if isinstance(data, dict):
+      for section in ("settings", "facts", "rules"):
+        sec = data.get(section)
+        if isinstance(sec, dict) and key in sec:
+          return str(sec[key]).strip()
+        if isinstance(sec, list):
+          prefix = f"{key}:"
+          for item in sec:
+            s = str(item).strip()
+            if s.startswith(prefix):
+              return s[len(prefix) :].strip()
+  except Exception:
+    pass
+  return ""
+
+
 def _load_saved_voice() -> str:
+  val = _read_brain_setting("FISH_VOICE_ID")
+  if val:
+    return val
   if os.path.exists(FISH_VOICE_FILE):
     try:
       with open(FISH_VOICE_FILE, "r", encoding="utf-8") as f:
@@ -103,8 +129,6 @@ def _load_saved_voice() -> str:
     except Exception:
       pass
   return ""
-
-
 def _save_voice(voice_id: str):
   try:
     with open(FISH_VOICE_FILE, "w", encoding="utf-8") as f:
@@ -114,6 +138,9 @@ def _save_voice(voice_id: str):
 
 
 def _load_fish_key() -> str:
+  val = _read_brain_setting("FISH_API_KEY")
+  if val:
+    return val
   if not os.path.exists(FISH_KEY_FILE):
     return ""
   try:
@@ -133,6 +160,17 @@ def _save_fish_key(api_key: str):
       f.write(api_key.strip())
   except Exception:
     pass
+
+
+def _normalize_proxy(raw: str) -> str:
+  s = (raw or "").strip()
+  if not s or s.upper() in ("OFF", "NONE", "DIRECT", "0"):
+    return ""
+  if "://" not in s:
+    s = "http://" + s
+  return s
+
+
 def _load_proxy() -> str:
   if not os.path.exists(PROXY_FILE):
     return ""
@@ -141,7 +179,7 @@ def _load_proxy() -> str:
       for line in f:
         s = line.strip()
         if s and not s.startswith("#"):
-          return s
+          return _normalize_proxy(s)
   except Exception:
     pass
   return ""
@@ -201,30 +239,31 @@ def _split_sentences(text: str) -> list:
 
 _stop_event = threading.Event()
 _speak_lock = threading.Lock()
-_http_client = None
-_http_proxy_used = None
+_clients = {}
 
 
-def _get_http_client() -> httpx.Client:
-  global _http_client, _http_proxy_used
-  proxy = _load_proxy()
-  if _http_client is None or _http_proxy_used != proxy:
-    if _http_client is not None:
-      try:
-        _http_client.close()
-      except Exception:
-        pass
+def _get_client(proxy: str) -> httpx.Client:
+  if proxy not in _clients:
     kwargs = {"timeout": httpx.Timeout(25.0, connect=8.0)}
     if proxy:
       kwargs["proxy"] = proxy
-    _http_client = httpx.Client(**kwargs)
-    _http_proxy_used = proxy
-  return _http_client
+    _clients[proxy] = httpx.Client(**kwargs)
+  return _clients[proxy]
+
+
+def _reset_client(proxy: str):
+  old = _clients.pop(proxy, None)
+  if old is not None:
+    try:
+      old.close()
+    except Exception:
+      pass
 
 
 def _stream_sentence_pcm(sentence: str, out_stream: sd.RawOutputStream):
   api_key = _load_fish_key()
   if not api_key:
+    print("[FISH_TTS] Не найден ключ в key/FISH_API_KEY.txt", flush=True)
     return
   payload = {
       "text": sentence,
@@ -240,15 +279,24 @@ def _stream_sentence_pcm(sentence: str, out_stream: sd.RawOutputStream):
       "Content-Type": "application/json",
       "model": FISH_MODEL,
   }
-  for attempt in range(2):
+  proxy = _load_proxy()
+  candidates = [proxy, ""] if proxy else [""]
+
+  for candidate_proxy in candidates:
     if _stop_event.is_set():
       return
     try:
-      client = _get_http_client()
+      client = _get_client(candidate_proxy)
       with client.stream(
           "POST", FISH_API_URL, json=payload, headers=headers
       ) as resp:
         if resp.status_code != 200:
+          err_body = resp.read().decode("utf-8", errors="ignore")[:200]
+          print(
+              f"[FISH_TTS] Ошибка сервиса озвучки {resp.status_code}:"
+              f" {err_body}",
+              flush=True,
+          )
           return
         leftover = b""
         for chunk in resp.iter_bytes(chunk_size=4096):
@@ -262,11 +310,13 @@ def _stream_sentence_pcm(sentence: str, out_stream: sd.RawOutputStream):
             out_stream.write(data[:even_len])
           leftover = data[even_len:]
       return
-    except Exception:
-      global _http_client
-      _http_client = None
-      if attempt == 1:
-        return
+    except Exception as e:
+      _reset_client(candidate_proxy)
+      print(
+          f"[FISH_TTS] Сбой соединения ({'прокси' if candidate_proxy else 'напрямую'}):"
+          f" {e}",
+          flush=True,
+      )
 
 
 def speak_fish_sync(text: str):
@@ -286,8 +336,8 @@ def speak_fish_sync(text: str):
           if _stop_event.is_set():
             break
           _stream_sentence_pcm(sentence, stream)
-    except Exception:
-      pass
+    except Exception as e:
+      print(f"[FISH_TTS] Ошибка аудиоустройства: {e}", flush=True)
 
 
 def stop_speaking():
