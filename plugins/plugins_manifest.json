@@ -1,5 +1,5 @@
 {
-  "updated_at": 1796925281,
+  "updated_at": 1796930594,
   "files": {
     "00_ui_gui.py": "6c89a5e13ebf8b8fbaa8ae4484236ec13728ffc1008b91855ee71e7af7339cb0",
     "assistant_name.py": "db4b97be3cbe78c1d61cb65ededa13c5e7694fbb71d27943c1393f34c59a4c25",
@@ -14,7 +14,6 @@
     "onboarding.py": "df393b07e9f372013b39e39e2828f95e0296350af966df64704f302df80a4dfe",
     "proxy_manager.py": "bc112e944e0a9bac3f3e5517f7844a46223f216aaf059d4e518ca6916b7f3c98",
     "reminders.py": "84fd53b009a97c0fb16dc4470143b2ec26eec714328d02a6b32670649ab5d633",
-    "skills_guide.py": "c7793ada120c14db3e600ab0828fffd656035c98b8d24e4eb02cc2d6c1b427af",
     "system_apps.py": "1eefca0dfd4e837975cc7f7ae46b96c7a5826d9fec589a9d9118cce2e98ad088",
     "telegram_bridge.py": "fbf8d23e64e79dc75a85aa8e82b0b516e51a75142fc413d3051731f1ee2b766f",
     "ui_style.py": "1a4e792f54c9bdb25644fbd850059ba94fb814d4750760a6fc7383f8e46c6cb2",
