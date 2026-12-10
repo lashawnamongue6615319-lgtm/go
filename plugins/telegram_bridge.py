@@ -160,7 +160,7 @@ def _build_tg_prompt_rules() -> str:
 4. Если пользователь просит отправить скриншот экрана в Telegram (например: «скинь скриншот в телеграм», «отправь фото экрана в тг»):
    Ответь коротко и добавь тег: [TG_SCREENSHOT]
 5. Если сообщение начинается с [СООБЩЕНИЕ ИЗ TELEGRAM С ТЕЛЕФОНА ПОЛЬЗОВАТЕЛЯ]:
-   Помни, что пользователь пишет тебе удалённо с телефона из Телеграма, а не сидит перед монитором.
+   Это относится ТОЛЬКО к данному конкретному сообщению — пользователь написал его с телефона из Телеграма, а не сидит перед монитором (если следующее сообщение будет без этой пометки, значит пользователь снова говорит с тобой напрямую за компьютером).
    Отвечай ему прямо в этот чат (тег [TG_SEND] добавлять НЕ нужно, твой ответ и так уйдёт ему в Телеграм).
    Если пользователь просит что-то сказать вслух или озвучить на компьютере, добавь тег: [TG_SPEAK_PC: текст для озвучки на русском]
    Если нужно показать экран — добавь [TG_SCREENSHOT], а для остальных действий на ПК используй обычные теги.
@@ -411,12 +411,24 @@ def _speak_on_pc(text: str):
       print(f"[Telegram TTS] Ошибка: {e}")
 
 
+def _log_to_pc_chat(prefix: str, text: str):
+  clean = _clean_tags(text).strip()
+  if not clean:
+    return
+  try:
+    print(f"{prefix}: {clean}", flush=True)
+  except Exception:
+    pass
+
+
 def _process_incoming_message(
     token: str, chat_id: int, text: str, proxy_url: str | None
 ):
   clean_user_text = text.strip()
   if not clean_user_text:
     return
+
+  _log_to_pc_chat("Вы (Telegram)", clean_user_text)
 
   tg_context_prompt = (
       f"[СООБЩЕНИЕ ИЗ TELEGRAM С ТЕЛЕФОНА ПОЛЬЗОВАТЕЛЯ]: {clean_user_text}"
@@ -436,15 +448,13 @@ def _process_incoming_message(
       _execute_ai_tags(raw_answer)
 
     clean_answer = _clean_tags(raw_answer)
+    _log_to_pc_chat("Ева (Telegram)", clean_answer)
     _send_tg_message(token, chat_id, clean_answer, proxy_url)
   except Exception as e:
     print(f"[Telegram] Ошибка выполнения команды: {e}")
-    _send_tg_message(
-        token,
-        chat_id,
-        "Не удалось выполнить команду, попробуйте ещё раз.",
-        proxy_url,
-    )
+    err_msg = "Не удалось выполнить команду, попробуйте ещё раз."
+    _log_to_pc_chat("Ева (Telegram)", err_msg)
+    _send_tg_message(token, chat_id, err_msg, proxy_url)
 
 
 def _tg_polling_worker(initial_delay: float = 4.0):
