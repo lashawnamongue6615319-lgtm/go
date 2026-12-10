@@ -1,6 +1,7 @@
+import asyncio
 import ctypes
+import json
 import os
-import queue
 import re
 import sys
 import threading
@@ -8,7 +9,6 @@ import time
 import webbrowser
 import httpx
 import sounddevice as sd
-import asyncio
 
 if getattr(sys, "frozen", False):
   BASE_DIR = os.path.dirname(sys.executable)
