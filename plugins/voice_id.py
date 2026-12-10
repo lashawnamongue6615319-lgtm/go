@@ -176,6 +176,33 @@ def _extract_voice_vector(wav_bytes):
     except Exception:
         return None
 
+_LAST_AUDIO_WAV = None
+_PENDING_ENROLL_NAME = None
+
+
+def _save_voice_profile(clean_name, wav_bytes):
+    vec = _extract_voice_vector(wav_bytes)
+    if vec is None:
+        return False, "Не удалось чётко расслышать голос. Попробуйте сказать фразу чуть длиннее и громче."
+    data = _load_brain()
+    profiles = data["settings"].get("VOICE_PROFILES")
+    if not isinstance(profiles, dict):
+        profiles = {}
+    if clean_name in profiles:
+        old_v = np.array(profiles[clean_name], dtype=np.float32)
+        new_v = np.array(vec, dtype=np.float32)
+        if old_v.shape == new_v.shape:
+            merged = (old_v + new_v) / 2.0
+            norm = np.linalg.norm(merged)
+            if norm > 1e-6:
+                vec = (merged / norm).tolist()
+    profiles[clean_name] = vec
+    data["settings"]["VOICE_PROFILES"] = profiles
+    data["settings"]["VOICE_ID_ENABLED"] = "1"
+    _save_brain(data)
+    return True, f"Готово, {clean_name}! Я запомнила ваш голос и включила защиту опасных команд от незнакомцев."
+
+
 def _identify_speaker(wav_bytes):
     global _LAST_CHECK_INFO
     if not _is_voice_id_enabled():
@@ -215,16 +242,28 @@ def _patch_recognizer():
     orig_recognize = sr.Recognizer.recognize_google
 
     def wrapped_recognize(self, audio_data, *args, **kwargs):
+        global _LAST_AUDIO_WAV, _PENDING_ENROLL_NAME
         text = orig_recognize(self, audio_data, *args, **kwargs)
         if not text or not isinstance(text, str):
             return text
-        if _ENROLL_IN_PROGRESS or not _is_voice_id_enabled():
-            return text
-        profiles = _get_profiles()
-        if not profiles:
-            return text
+        wav_bytes = None
         try:
             wav_bytes = audio_data.get_wav_data(convert_rate=16000, convert_width=2)
+            _LAST_AUDIO_WAV = wav_bytes
+        except Exception:
+            pass
+        if _PENDING_ENROLL_NAME and wav_bytes:
+            target_name = _PENDING_ENROLL_NAME
+            _PENDING_ENROLL_NAME = None
+            ok, msg = _save_voice_profile(target_name, wav_bytes)
+            _speak(msg)
+            return f"[ГОЛОС: {target_name} (СВОЙ)] {text}" if ok else text
+        if not _is_voice_id_enabled():
+            return text
+        profiles = _get_profiles()
+        if not profiles or not wav_bytes:
+            return text
+        try:
             speaker, _ = _identify_speaker(wav_bytes)
             if speaker == "НЕЗНАКОМЕЦ":
                 return f"[ГОЛОС: НЕЗНАКОМЕЦ] {text}"
@@ -248,57 +287,15 @@ def _speak(text):
             pass
 
 
-def _enroll_worker(person_name):
-    global _ENROLL_IN_PROGRESS
-    clean_name = (person_name or "").strip()
-    if not clean_name:
-        clean_name = "Владелец"
-    if sr is None:
-        _speak("Модуль распознавания речи недоступен.")
-        return
-    _ENROLL_IN_PROGRESS = True
-    prev_onboarding = getattr(sys, "_eva_onboarding_active", False)
-    sys._eva_onboarding_active = True
-    try:
-        _speak(
-            f"Хорошо, {clean_name}. Скажите вслух любую длинную фразу в течение пяти секунд, "
-            "чтобы я запомнила ваш голос."
-        )
-        time.sleep(0.4)
-        rec = sr.Recognizer()
-        rec.pause_threshold = 1.2
-        with sr.Microphone(sample_rate=16000) as source:
-            rec.adjust_for_ambient_noise(source, duration=0.4)
-            audio = rec.listen(source, timeout=7, phrase_time_limit=6)
-        wav_bytes = audio.get_wav_data(convert_rate=16000, convert_width=2)
-        vec = _extract_voice_vector(wav_bytes)
-        if vec is None:
-            _speak("Не удалось чётко расслышать голос. Попробуйте ещё раз в тишине.")
-            return
-        data = _load_brain()
-        profiles = data["settings"].get("VOICE_PROFILES")
-        if not isinstance(profiles, dict):
-            profiles = {}
-        if clean_name in profiles:
-            old_v = np.array(profiles[clean_name], dtype=np.float32)
-            new_v = np.array(vec, dtype=np.float32)
-            if old_v.shape == new_v.shape:
-                merged = (old_v + new_v) / 2.0
-                norm = np.linalg.norm(merged)
-                if norm > 1e-6:
-                    vec = (merged / norm).tolist()
-        profiles[clean_name] = vec
-        data["settings"]["VOICE_PROFILES"] = profiles
-        data["settings"]["VOICE_ID_ENABLED"] = "1"
-        _save_brain(data)
-        _speak(
-            f"Готово, {clean_name}! Я запомнила ваш голос и включила защиту опасных команд от незнакомцев."
-        )
-    except Exception:
-        _speak("Не успела записать образец голоса. Попробуйте повторить команду.")
-    finally:
-        sys._eva_onboarding_active = prev_onboarding
-        _ENROLL_IN_PROGRESS = False
+def _start_enroll(person_name):
+    global _PENDING_ENROLL_NAME
+    clean_name = (person_name or "").strip() or "Владелец"
+    if _LAST_AUDIO_WAV and len(_LAST_AUDIO_WAV) > 32000:
+        ok, msg = _save_voice_profile(clean_name, _LAST_AUDIO_WAV)
+        if ok:
+            return msg
+    _PENDING_ENROLL_NAME = clean_name
+    return f"Хорошо, {clean_name}. Скажите любую длинную фразу, чтобы я записала образец вашего голоса."
 
 
 def _forget_voice(person_name):
@@ -321,7 +318,6 @@ def _forget_voice(person_name):
     _save_brain(data)
     return f"Голосовой профиль {matched_key} удалён."
 
-
 def _list_voices():
     profiles = _get_profiles()
     if not profiles:
@@ -340,10 +336,7 @@ def _last_score_report():
 def execute_tag(tag_name, arg=""):
     tag = (tag_name or "").strip().upper()
     if tag == "VOICE_ENROLL":
-        if _ENROLL_IN_PROGRESS:
-            return "Запись голоса уже идёт."
-        threading.Thread(target=_enroll_worker, args=(arg,), daemon=True).start()
-        return ""
+        return _start_enroll(arg)
     if tag == "VOICE_FORGET":
         return _forget_voice(arg)
     if tag == "VOICE_LIST":
