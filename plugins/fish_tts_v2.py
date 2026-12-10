@@ -265,6 +265,10 @@ def _split_sentences(text: str) -> list[str]:
   return result if result else [text.strip()]
 
 
+_ACTIVE_FISH_MODEL = "s1"
+_FALLBACK_FREE_MODEL = "s2.1-pro-free"
+
+
 def _stream_sentence_to_queue(
     client: httpx.Client,
     headers: dict,
@@ -272,46 +276,60 @@ def _stream_sentence_to_queue(
     audio_q: queue.Queue,
     first_chunk_ok: threading.Event,
     error_flag: threading.Event,
+    status_holder: dict,
 ):
+  global _ACTIVE_FISH_MODEL
+  clean_sent = _clean_text_for_tts(sentence)
+  if not clean_sent or _stop_event.is_set():
+    return
+
   payload = {
-      "text": sentence,
+      "text": clean_sent,
       "format": "pcm",
       "sample_rate": SAMPLE_RATE,
-      "chunk_length": 120,
       "latency": "balanced",
   }
-  if FISH_VOICE_ID:
-    payload["reference_id"] = FISH_VOICE_ID
+  ref_id = _get_reference_id()
+  if ref_id:
+    payload["reference_id"] = ref_id
 
-  leftover = b""
+  req_headers = dict(headers)
+  req_headers["model"] = _ACTIVE_FISH_MODEL
+
   try:
     with client.stream(
-        "POST", FISH_API_URL, headers=headers, json=payload
+        "POST",
+        _API_TTS_URL,
+        headers=req_headers,
+        content=msgpack.packb(payload),
     ) as resp:
+      if resp.status_code == 402 and _ACTIVE_FISH_MODEL != _FALLBACK_FREE_MODEL:
+        _ACTIVE_FISH_MODEL = _FALLBACK_FREE_MODEL
+        status_holder["switched_free"] = True
+        error_flag.set()
+        return
       if resp.status_code != 200:
-        err_body = resp.read()[:150]
-        print(f"[Fish Audio] Ошибка {resp.status_code}: {err_body}", flush=True)
+        err_body = resp.read()[:160]
+        print(f"[Fish Audio] Ошибка {resp.status_code}: {err_body}")
         error_flag.set()
         return
 
-      for raw in resp.iter_bytes(chunk_size=2048):
+      leftover = b""
+      for chunk in resp.iter_bytes(chunk_size=2048):
         if _stop_event.is_set():
-          return
-        if not raw:
+          break
+        if not chunk:
           continue
-        data = leftover + raw
-        rem = len(data) % 2
-        if rem:
-          leftover = data[-rem:]
-          data = data[:-rem]
-        else:
-          leftover = b""
-        if data:
+        data = leftover + chunk
+        even_len = len(data) - (len(data) % 2)
+        if even_len > 0:
+          audio_q.put(data[:even_len])
           first_chunk_ok.set()
-          audio_q.put(data)
+        leftover = data[even_len:]
   except Exception as e:
-    print(f"[Fish Audio] Сбой потока: {e}", flush=True)
-    error_flag.set()
+    if not _stop_event.is_set():
+      print(f"[Fish Audio] Сбой стриминга: {e}")
+      error_flag.set()
 
 
 def speak_fish_sync(text: str, retry: bool = True) -> bool:
