@@ -276,9 +276,7 @@ def speak_fish_sync(text: str):
   if not clean:
     return
   try:
-    ui_log = getattr(sys, "_eva_ui_append", None)
-    if callable(ui_log):
-      ui_log(f"Ева: {clean}")
+    print(f"Ева: {clean}", flush=True)
   except Exception:
     pass
   sentences = _split_sentences(clean)
