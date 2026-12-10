@@ -22,17 +22,20 @@ LEARNED_FILE = os.path.join(BASE_DIR, "learned_skills.txt")
 LEGACY_TG_TOKEN_FILE = os.path.join(BASE_DIR, "TG_BOT_TOKEN.txt")
 LEGACY_TG_OWNER_FILE = os.path.join(BASE_DIR, "tg_owner.txt")
 
+TG_PREFIX = "[СООБЩЕНИЕ ИЗ TELEGRAM]:"
+PC_PREFIX = "[СООБЩЕНИЕ НАПРЯМУЮ С ПК (ГОЛОС ИЛИ ЧАТ ОКНА)]:"
+
 _BRIDGE_RUNNING = False
 _STATE_LOCK = threading.Lock()
 
 SKILL_HELP = (
-    "📱 TELEGRAM-МОСТ",
+    "📱 ТЕЛЕГРАМ-МОСТ",
     [
         "• «Как подключить Телеграм» — откроет БотФазер или подскажет статус",
         "• «Сохрани токен Телеграм» — берёт токен бота из буфера обмена",
         "• «Отправь в Телеграм текст» — шлёт сообщение владельцу в Телеграм",
         "• «Скинь скриншот в Телеграм» — делает снимок экрана и шлёт в Телеграм",
-        "• Команды из Телеграма с телефона — выполняются на компьютере",
+        "• Команды из Телеграма — выполняются на компьютере",
     ],
 )
 
@@ -133,37 +136,35 @@ def _build_tg_prompt_rules() -> str:
 
   if has_token and has_owner:
     status_rule = (
-        "ТЕКУЩИЙ СТАТУС TELEGRAM: УЖЕ ПОДКЛЮЧЁН И АКТИВЕН.\n"
+        "ТЕКУЩИЙ СТАТУС ТЕЛЕГРАМА: УЖЕ ПОДКЛЮЧЁН И АКТИВЕН.\n"
         "1. Если пользователь спрашивает, как подключить или настроить Телеграм:\n"
         "   Ответь коротко: «Телеграм уже подключён и работает, можешь сразу писать боту или просить меня отправить туда сообщение или скриншот.»"
     )
   elif has_token:
     status_rule = (
-        "ТЕКУЩИЙ СТАТУС TELEGRAM: ТОКЕН СОХРАНЁН, НО АККАУНТ НЕ ПРИВЯЗАН.\n"
+        "ТЕКУЩИЙ СТАТУС ТЕЛЕГРАМА: ТОКЕН СОХРАНЁН, НО АККАУНТ НЕ ПРИВЯЗАН.\n"
         "1. Если пользователь спрашивает, как подключить или настроить Телеграм:\n"
         "   Ответь коротко: «Токен уже сохранён — просто открой своего бота в Телеграме и нажми Старт, чтобы я тебя привязала.»"
     )
   else:
     status_rule = (
-        "ТЕКУЩИЙ СТАТУС TELEGRAM: НЕ ПОДКЛЮЧЁН.\n"
+        "ТЕКУЩИЙ СТАТУС ТЕЛЕГРАМА: НЕ ПОДКЛЮЧЁН.\n"
         "1. Если пользователь спрашивает, как подключить или настроить Телеграм:\n"
         "   Ответь строго: «Открыла БотФазер, создай бота и скопируй токен.» и добавь тег [TG_OPEN_BOTFATHER]"
     )
 
   return f"""{PROMPT_BLOCK_START}
-УПРАВЛЕНИЕ TELEGRAM-МОСТОМ:
+УПРАВЛЕНИЕ ТЕЛЕГРАМ-МОСТОМ:
 {status_rule}
 2. Если пользователь прямо просит СОХРАНИТЬ уже скопированный токен (например: «сохрани токен телеграма», «я скопировал токен»):
    Ответь «Проверяю буфер.» и добавь тег: [TG_SAVE_TOKEN]
-3. Если пользователь просит отправить сообщение или заметку в Telegram (например: «отправь в телеграм ...», «напиши мне в тг ...»):
+3. Если пользователь просит отправить сообщение или заметку в Телеграм (например: «отправь в телеграм ...», «напиши мне в тг ...»):
    Ответь коротко и добавь тег: [TG_SEND: текст сообщения]
-4. Если пользователь просит отправить скриншот экрана в Telegram (например: «скинь скриншот в телеграм», «отправь фото экрана в тг»):
+4. Если пользователь просит отправить скриншот экрана в Телеграм (например: «скинь скриншот в телеграм», «отправь фото экрана в тг»):
    Ответь коротко и добавь тег: [TG_SCREENSHOT]
-5. Если сообщение начинается с [СООБЩЕНИЕ ИЗ TELEGRAM С ТЕЛЕФОНА ПОЛЬЗОВАТЕЛЯ]:
-   Это относится ТОЛЬКО к данному конкретному сообщению — пользователь написал его с телефона из Телеграма, а не сидит перед монитором (если следующее сообщение будет без этой пометки, значит пользователь снова говорит с тобой напрямую за компьютером).
-   Отвечай ему прямо в этот чат (тег [TG_SEND] добавлять НЕ нужно, твой ответ и так уйдёт ему в Телеграм).
-   Если пользователь просит что-то сказать вслух или озвучить на компьютере, добавь тег: [TG_SPEAK_PC: текст для озвучки на русском]
-   Если нужно показать экран — добавь [TG_SCREENSHOT], а для остальных действий на ПК используй обычные теги.
+5. ИСТОЧНИК СООБЩЕНИЯ (ОПРЕДЕЛЯЙ ТОЛЬКО ПО ПОСЛЕДНЕМУ СООБЩЕНИЮ, НЕ СМОТРИ НА ПРОШЛЫЕ В ИСТОРИИ):
+   - Если текущее сообщение начинается с {TG_PREFIX} — пользователь пишет из чата Телеграма (не уточняй с телефона или с ПК, просто говори «из Телеграма»). Отвечай прямо в этот чат (тег [TG_SEND] добавлять НЕ нужно). Если просит озвучить на компьютере, добавь: [TG_SPEAK_PC: текст на русском].
+   - Если текущее сообщение начинается с {PC_PREFIX} (или не имеет пометки Телеграма) — пользователь говорит с тобой напрямую с компьютера (голосом или через окно программы). Никогда не говори, что он сейчас пишет из Телеграма.
 {PROMPT_BLOCK_END}"""
 
 
@@ -274,7 +275,7 @@ def _build_system_prompt() -> str:
 def _ask_openrouter_direct(user_text: str, proxy_url: str | None) -> str:
   api_key = _read_first_line(API_KEY_FILE)
   if not api_key:
-    return "Не найден ключ API."
+    return "Не найден ключ нейросети."
 
   sys_prompt = _build_system_prompt()
   url = "https://openrouter.ai" + "/api/v1/chat/completions"
@@ -313,7 +314,7 @@ def _ask_openrouter_direct(user_text: str, proxy_url: str | None) -> str:
           if choices:
             return choices[0]["message"]["content"].strip()
     except Exception as e:
-      print(f"[Telegram] Сбой модели {model_id}: {e}")
+      print(f"[Телеграм] Сбой модели {model_id}: {e}")
       continue
 
   return "Не удалось получить ответ от нейросети."
@@ -339,7 +340,7 @@ def _execute_ai_tags(raw_answer: str):
           if res:
             break
         except Exception as e:
-          print(f"[Telegram] Ошибка выполнения тега {tag_name}: {e}")
+          print(f"[Телеграм] Ошибка выполнения тега {tag_name}: {e}")
 
 
 def _send_tg_message(
@@ -353,9 +354,9 @@ def _send_tg_message(
       r = client.post(url, json={"chat_id": chat_id, "text": clean})
       if r.status_code == 200:
         return True
-      print(f"[Telegram] Ошибка отправки {r.status_code}: {r.text[:100]}")
+      print(f"[Телеграм] Ошибка отправки {r.status_code}: {r.text[:100]}")
   except Exception as e:
-    print(f"[Telegram] Сбой отправки: {e}")
+    print(f"[Телеграм] Сбой отправки: {e}")
   return False
 
 
@@ -408,7 +409,7 @@ def _speak_on_pc(text: str):
     try:
       speak_fn(safe_text)
     except Exception as e:
-      print(f"[Telegram TTS] Ошибка: {e}")
+      print(f"[Телеграм] Ошибка озвучки: {e}")
 
 
 def _log_to_pc_chat(prefix: str, text: str):
@@ -421,6 +422,20 @@ def _log_to_pc_chat(prefix: str, text: str):
     pass
 
 
+def _install_pc_source_marker():
+  for _ in range(30):
+    orig_ask = getattr(sys, "_eva_ask_ai", None)
+    if orig_ask and not getattr(orig_ask, "_eva_pc_marked", False):
+      async def _wrapped_ask(prompt_text: str, *args, **kwargs):
+        txt = str(prompt_text or "").strip()
+        if txt and not txt.startswith((TG_PREFIX, PC_PREFIX, "[СООБЩЕНИЕ ИЗ TELEGRAM")):
+          prompt_text = f"{PC_PREFIX} {txt}"
+        return await orig_ask(prompt_text, *args, **kwargs)
+
+      _wrapped_ask._eva_pc_marked = True
+      sys._eva_ask_ai = _wrapped_ask
+      return
+    time.sleep(0.5)
 def _process_incoming_message(
     token: str, chat_id: int, text: str, proxy_url: str | None
 ):
@@ -428,11 +443,8 @@ def _process_incoming_message(
   if not clean_user_text:
     return
 
-  _log_to_pc_chat("Вы (Telegram)", clean_user_text)
-
-  tg_context_prompt = (
-      f"[СООБЩЕНИЕ ИЗ TELEGRAM С ТЕЛЕФОНА ПОЛЬЗОВАТЕЛЯ]: {clean_user_text}"
-  )
+  _log_to_pc_chat("Вы (Телеграм)", clean_user_text)
+  tg_context_prompt = f"{TG_PREFIX} {clean_user_text}"
 
   ask_fn = getattr(sys, "_eva_ask_ai", None)
   main_loop = getattr(sys, "_eva_main_loop", None)
@@ -448,12 +460,12 @@ def _process_incoming_message(
       _execute_ai_tags(raw_answer)
 
     clean_answer = _clean_tags(raw_answer)
-    _log_to_pc_chat("Ева (Telegram)", clean_answer)
+    _log_to_pc_chat("Ева (Телеграм)", clean_answer)
     _send_tg_message(token, chat_id, clean_answer, proxy_url)
   except Exception as e:
-    print(f"[Telegram] Ошибка выполнения команды: {e}")
+    print(f"[Телеграм] Ошибка выполнения команды: {e}")
     err_msg = "Не удалось выполнить команду, попробуйте ещё раз."
-    _log_to_pc_chat("Ева (Telegram)", err_msg)
+    _log_to_pc_chat("Ева (Телеграм)", err_msg)
     _send_tg_message(token, chat_id, err_msg, proxy_url)
 
 
@@ -469,11 +481,11 @@ def _tg_polling_worker(initial_delay: float = 4.0):
   token = _get_clean_tg_token()
   if not token:
     _BRIDGE_RUNNING = False
-    print("[Telegram] Токен не задан в knowledge.txt.")
+    print("[Телеграм] Токен бота не задан.")
     return
 
   _sync_prompt_rules_now()
-  print("[Telegram] Бот запущен и слушает сообщения!")
+  print("[Телеграм] Бот запущен и слушает сообщения!")
   offset = 0
   tg_base = "https://api." + "telegram.org/bot"
 
@@ -487,7 +499,7 @@ def _tg_polling_worker(initial_delay: float = 4.0):
       ) as client:
         resp = client.get(url, params={"offset": offset, "timeout": 25})
         if resp.status_code != 200:
-          print(f"[Telegram] Ошибка опроса {resp.status_code}: {resp.text[:80]}")
+          print(f"[Телеграм] Ошибка опроса {resp.status_code}: {resp.text[:80]}")
           time.sleep(4)
           continue
 
@@ -506,7 +518,7 @@ def _tg_polling_worker(initial_delay: float = 4.0):
             _save_owner_id(chat_id)
             _sync_prompt_rules_now()
             owner_id = chat_id
-            print(f"[Telegram] Владелец привязан: {owner_id}")
+            print(f"[Телеграм] Владелец привязан: {owner_id}")
           elif chat_id != owner_id:
             continue
 
@@ -523,8 +535,9 @@ def _tg_polling_worker(initial_delay: float = 4.0):
           _process_incoming_message(current_token, chat_id, text, proxy_url)
 
     except Exception as e:
-      print(f"[Telegram] Переподключение ({e})...")
+      print(f"[Телеграм] Переподключение ({e})...")
       time.sleep(4)
+
 
 _CLIPBOARD_WATCH_ACTIVE = False
 
@@ -557,6 +570,7 @@ def _watch_clipboard_for_token(timeout_sec: float = 180.0):
       time.sleep(0.8)
   finally:
     _CLIPBOARD_WATCH_ACTIVE = False
+
 
 def execute_tag(tag_name: str, arg: str = "") -> bool:
   if tag_name == "TG_OPEN_BOTFATHER":
@@ -606,7 +620,6 @@ def execute_tag(tag_name: str, arg: str = "") -> bool:
       ).start()
     return True
 
-
   if tag_name == "TG_SEND":
     token = _get_clean_tg_token()
     owner_id = _get_owner_id()
@@ -653,5 +666,6 @@ def execute_tag(tag_name: str, arg: str = "") -> bool:
 
 if not getattr(sys, "_eva_tg_started", False):
   sys._eva_tg_started = True
+  threading.Thread(target=_install_pc_source_marker, daemon=True).start()
   threading.Thread(target=_ensure_prompt_rules, daemon=True).start()
   threading.Thread(target=_tg_polling_worker, args=(4.0,), daemon=True).start()
