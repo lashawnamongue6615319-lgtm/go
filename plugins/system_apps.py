@@ -218,26 +218,22 @@ def _open_app(raw_target):
           cwd=os.path.expanduser("~"),
           shell=False,
       )
-      print(f"🖥️ Запущен терминал: {mapped}")
       return "Открываю терминал."
 
     if mapped.startswith("ms-settings:") or os.path.exists(mapped):
       os.startfile(mapped)
-      print(f"🖥️ Открыто: {mapped}")
       return f"Открываю {ru_label}."
 
     exe_path = _find_executable(mapped)
     if exe_path:
       os.startfile(exe_path)
-      print(f"🖥️ Запущена программа: {exe_path}")
       return f"Запускаю {ru_label}."
 
     os.startfile(mapped)
-    print(f"🖥️ Запущено через систему: {mapped}")
     return f"Открываю {ru_label}."
-  except Exception as e:
-    print(f"[Ошибка запуска '{target}']: {e}")
+  except Exception:
     return f"Не удалось открыть {ru_label}."
+
 
 def _close_app(process_name):
   proc = process_name.strip().strip('"')
@@ -255,7 +251,27 @@ def _close_app(process_name):
         errors="replace",
     )
     if res.returncode == 0:
-      print(f"🛑 Закрыт процесс: {proc}")
+      return f"Закрыла {ru_label}."
+    return "Не нашла запущенную программу."
+  except Exception:
+    return "Ошибка при закрытии программы."
+
+def _close_app(process_name):
+  proc = process_name.strip().strip('"')
+  if not proc:
+    return "Не указано имя процесса."
+  ru_label = _to_ru_name(proc)
+  if not proc.lower().endswith(".exe"):
+    proc += ".exe"
+  try:
+    res = subprocess.run(
+        ["taskkill", "/F", "/IM", proc],
+        capture_output=True,
+        text=True,
+        encoding="cp866",
+        errors="replace",
+    )
+    if res.returncode == 0:
       return f"Закрыла {ru_label}."
     print(f"⚠️ Не удалось закрыть {proc}: {res.stderr.strip()}")
     return "Не нашла запущенную программу."
