@@ -1,3 +1,5 @@
+import builtins
+import io
 import json
 import os
 import re
@@ -21,13 +23,15 @@ KEY_FILE = os.path.join(BASE_DIR, "API_KEY.txt")
 PROXY_FILE = os.path.join(BASE_DIR, "PROXY.txt")
 API_URL = "https://openrouter.ai" + "/api/v1"
 
-_BRAIN_LOCK = threading.Lock()
-_LAST_BRAIN_MTIME = 0.0
+_BRAIN_LOCK = threading.RLock()
+_ORIG_OPEN = builtins.open
+_ORIG_EXISTS = os.path.exists
+_ORIG_ISFILE = os.path.isfile
 
 SKILL_HELP = (
     "ПАМЯТЬ И САМООБУЧЕНИЕ",
     [
-        "• «Запомни, что...» или «Запиши правило...» — сохранить в единую память",
+        "• «Запомни, что...» или «Запиши правило...» — сохранить в единый brain.json",
         "• «Забудь про...» или «Удали правило...» — удалить из памяти",
     ],
 )
@@ -51,158 +55,171 @@ STOP_WORDS = {
     "ева", "еву", "еве", "евой", "забудь", "удали", "сотри", "правило", "факт",
 }
 
-TECH_PREFIXES = (
-    "APP_PATH_",
-    "TG_BOT_TOKEN:",
-    "TG_OWNER_ID:",
-    "EVA_TURBO_MODE",
-    "EVA_MIC_OFF",
-    "WEB_ENGINE:",
-    "SEARCH_ENGINE:",
-)
+_SETTING_RE = re.compile(r"^([A-Z0-9_а-яА-ЯёЁ-]+)\s*[:=]\s*(.*)$")
 
 
-def _is_tech_line(line):
-  stripped = line.strip()
-  if not stripped or stripped.startswith("#"):
-    return True
-  return any(stripped.startswith(p) for p in TECH_PREFIXES)
-
-
-def _load_brain_unlocked():
-  if os.path.exists(BRAIN_FILE):
-    try:
-      with open(BRAIN_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
-      if isinstance(data, dict) and isinstance(data.get("memory"), list):
-        data.setdefault("settings", {})
-        return data
-    except Exception:
-      pass
-  return {"memory": [], "settings": {}}
-
-
-def _sync_mirror_files_unlocked(data):
-  global _LAST_BRAIN_MTIME
-  tech_lines = []
-  if os.path.exists(KNOWLEDGE_FILE):
-    try:
-      with open(KNOWLEDGE_FILE, "r", encoding="utf-8") as f:
-        for raw in f:
-          s = raw.strip()
-          if s and not s.startswith("- ") and _is_tech_line(s):
-            tech_lines.append(s)
-    except Exception:
-      pass
-
-  memory_lines = [
-      f"- {item['text'].strip()}"
-      for item in data.get("memory", [])
-      if isinstance(item, dict) and item.get("text", "").strip()
-  ]
-
-  out_lines = []
-  if tech_lines:
-    out_lines.extend(tech_lines)
-  if memory_lines:
-    if out_lines:
-      out_lines.append("")
-    out_lines.extend(memory_lines)
-
-  new_knowledge = "\n".join(out_lines) + ("\n" if out_lines else "")
+def _norm_path(p):
+  if not isinstance(p, (str, bytes, os.PathLike)):
+    return ""
   try:
-    old_knowledge = ""
-    if os.path.exists(KNOWLEDGE_FILE):
-      with open(KNOWLEDGE_FILE, "r", encoding="utf-8") as f:
-        old_knowledge = f.read()
-    if old_knowledge != new_knowledge:
-      with open(KNOWLEDGE_FILE, "w", encoding="utf-8") as f:
-        f.write(new_knowledge)
+    return os.path.normcase(os.path.abspath(os.fspath(p)))
   except Exception:
-    pass
-
-  if os.path.exists(LEARNED_FILE):
-    try:
-      with open(LEARNED_FILE, "r", encoding="utf-8") as f:
-        old_learned = f.read()
-      if old_learned.strip():
-        with open(LEARNED_FILE, "w", encoding="utf-8") as f:
-          f.write("")
-    except Exception:
-      pass
-
-  if os.path.exists(BRAIN_FILE):
-    try:
-      _LAST_BRAIN_MTIME = os.path.getmtime(BRAIN_FILE)
-    except Exception:
-      pass
-def _save_brain_unlocked(data):
-  for idx, item in enumerate(data.get("memory", []), start=1):
-    item["id"] = idx
-  with open(BRAIN_FILE, "w", encoding="utf-8") as f:
-    json.dump(data, f, ensure_ascii=False, indent=2)
-  _sync_mirror_files_unlocked(data)
+    return ""
 
 
-def _migrate_legacy_files():
+_NORM_KNOWLEDGE = _norm_path(KNOWLEDGE_FILE)
+_NORM_LEARNED = _norm_path(LEARNED_FILE)
+
+
+def _load_brain():
   with _BRAIN_LOCK:
-    data = _load_brain_unlocked()
-    existing_low = {
-        item.get("text", "").strip().lower()
-        for item in data["memory"]
-        if isinstance(item, dict)
-    }
-    changed = False
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    for src_file, kind in ((KNOWLEDGE_FILE, "fact"), (LEARNED_FILE, "rule")):
-      if not os.path.exists(src_file):
-        continue
+    if _ORIG_EXISTS(BRAIN_FILE):
       try:
-        with open(src_file, "r", encoding="utf-8") as f:
-          for raw in f:
-            s = raw.strip()
-            if not s or _is_tech_line(s):
-              continue
-            clean = s[2:].strip() if s.startswith("- ") else s
-            if clean and clean.lower() not in existing_low:
-              data["memory"].append({
-                  "id": len(data["memory"]) + 1,
-                  "type": kind,
-                  "text": clean,
-                  "created_at": now_str,
-              })
-              existing_low.add(clean.lower())
-              changed = True
+        with _ORIG_OPEN(BRAIN_FILE, "r", encoding="utf-8") as f:
+          data = json.load(f)
+        if isinstance(data, dict):
+          if not isinstance(data.get("memory"), list):
+            data["memory"] = []
+          if not isinstance(data.get("settings"), dict):
+            data["settings"] = {}
+          return data
       except Exception:
         pass
-
-    if changed or not os.path.exists(BRAIN_FILE):
-      _save_brain_unlocked(data)
-    else:
-      _sync_mirror_files_unlocked(data)
+    return {"memory": [], "settings": {}}
 
 
-def _watch_brain_worker():
-  global _LAST_BRAIN_MTIME
-  while True:
-    time.sleep(3)
-    try:
-      if os.path.exists(BRAIN_FILE):
-        mtime = os.path.getmtime(BRAIN_FILE)
-        if mtime != _LAST_BRAIN_MTIME:
-          with _BRAIN_LOCK:
-            data = _load_brain_unlocked()
-            _sync_mirror_files_unlocked(data)
-    except Exception:
-      pass
+def _save_brain(data):
+  with _BRAIN_LOCK:
+    for idx, item in enumerate(data.get("memory", []), start=1):
+      if isinstance(item, dict):
+        item["id"] = idx
+    with _ORIG_OPEN(BRAIN_FILE, "w", encoding="utf-8") as f:
+      json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def _render_virtual_knowledge(data):
+  lines = []
+  settings = data.get("settings", {})
+  if isinstance(settings, dict):
+    for k, v in settings.items():
+      lines.append(f"{k}: {v}")
+  memory = data.get("memory", [])
+  if isinstance(memory, list):
+    if lines and memory:
+      lines.append("")
+    for item in memory:
+      if isinstance(item, dict):
+        txt = str(item.get("text", "")).strip()
+        if txt:
+          lines.append(f"- {txt}")
+  return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _ingest_text_into_brain(text, default_kind="fact", replace_all=False):
+  with _BRAIN_LOCK:
+    data = _load_brain()
+    new_settings = {} if replace_all else dict(data.get("settings", {}))
+    kept_mem = [] if replace_all else list(data.get("memory", []))
+    existing_low = {
+        str(m.get("text", "")).strip().lower()
+        for m in kept_mem
+        if isinstance(m, dict)
+    }
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    for raw in text.splitlines():
+      s = raw.strip()
+      if not s or s.startswith("#"):
+        continue
+      if not s.startswith("- "):
+        m = _SETTING_RE.match(s)
+        if m and m.group(1).isupper():
+          new_settings[m.group(1)] = m.group(2).strip()
+          continue
+      clean = s[2:].strip() if s.startswith("- ") else s
+      if clean and clean.lower() not in existing_low:
+        kept_mem.append({
+            "id": len(kept_mem) + 1,
+            "type": default_kind,
+            "text": clean,
+            "created_at": now_str,
+        })
+        existing_low.add(clean.lower())
+
+    data["settings"] = new_settings
+    data["memory"] = kept_mem
+    _save_brain(data)
+class _VirtualBrainStream(io.StringIO):
+
+  def __init__(self, initial_text="", mode="r", kind="fact"):
+    super().__init__(initial_text)
+    self._mode = mode
+    self._kind = kind
+    if "a" in mode:
+      self.seek(0, io.SEEK_END)
+
+  def close(self):
+    if not self.closed and any(c in self._mode for c in ("w", "a", "+")):
+      content = self.getvalue()
+      _ingest_text_into_brain(
+          content, default_kind=self._kind, replace_all=("w" in self._mode)
+      )
+    super().close()
+
+
+def _patched_open(file, mode="r", *args, **kwargs):
+  np = _norm_path(file)
+  if np in (_NORM_KNOWLEDGE, _NORM_LEARNED):
+    kind = "rule" if np == _NORM_LEARNED else "fact"
+    if "r" in mode and "+" not in mode:
+      text = _render_virtual_knowledge(_load_brain()) if np == _NORM_KNOWLEDGE else ""
+      return _VirtualBrainStream(text, mode=mode, kind=kind)
+    initial = ""
+    if ("a" in mode or "+" in mode) and np == _NORM_KNOWLEDGE:
+      initial = _render_virtual_knowledge(_load_brain())
+    return _VirtualBrainStream(initial, mode=mode, kind=kind)
+  return _ORIG_OPEN(file, mode, *args, **kwargs)
+
+
+def _patched_exists(path):
+  if _norm_path(path) in (_NORM_KNOWLEDGE, _NORM_LEARNED):
+    return True
+  return _ORIG_EXISTS(path)
+
+
+def _patched_isfile(path):
+  if _norm_path(path) in (_NORM_KNOWLEDGE, _NORM_LEARNED):
+    return True
+  return _ORIG_ISFILE(path)
+
+
+def _migrate_and_remove_legacy_txt():
+  with _BRAIN_LOCK:
+    if not _ORIG_EXISTS(BRAIN_FILE):
+      _save_brain({"memory": [], "settings": {}})
+    for path, kind in ((KNOWLEDGE_FILE, "fact"), (LEARNED_FILE, "rule")):
+      if _ORIG_EXISTS(path):
+        try:
+          with _ORIG_OPEN(path, "r", encoding="utf-8") as f:
+            txt = f.read()
+          if txt.strip():
+            _ingest_text_into_brain(txt, default_kind=kind, replace_all=False)
+          os.remove(path)
+        except Exception:
+          pass
+
+
+_migrate_and_remove_legacy_txt()
+builtins.open = _patched_open
+os.path.exists = _patched_exists
+os.path.isfile = _patched_isfile
 
 
 def _sync_prompt_rules():
   for _ in range(30):
-    if os.path.exists(PROMPT_FILE):
+    if _ORIG_EXISTS(PROMPT_FILE):
       try:
-        with open(PROMPT_FILE, "r", encoding="utf-8") as f:
+        with _ORIG_OPEN(PROMPT_FILE, "r", encoding="utf-8") as f:
           content = f.read()
         pattern = re.compile(
             re.escape(PROMPT_BLOCK_START)
@@ -215,7 +232,7 @@ def _sync_prompt_rules():
         else:
           new_content = content.rstrip() + "\n\n" + MEMORY_PROMPT_RULES + "\n"
         if new_content != content:
-          with open(PROMPT_FILE, "w", encoding="utf-8") as f:
+          with _ORIG_OPEN(PROMPT_FILE, "w", encoding="utf-8") as f:
             f.write(new_content)
         return
       except Exception:
@@ -223,16 +240,14 @@ def _sync_prompt_rules():
     time.sleep(2)
 
 
-_migrate_legacy_files()
 threading.Thread(target=_sync_prompt_rules, daemon=True).start()
-threading.Thread(target=_watch_brain_worker, daemon=True).start()
 
 
 def _get_proxy():
   if "EVA_ACTIVE_PROXY" in os.environ:
     return os.environ["EVA_ACTIVE_PROXY"] or None
-  if os.path.exists(PROXY_FILE):
-    with open(PROXY_FILE, "r", encoding="utf-8") as f:
+  if _ORIG_EXISTS(PROXY_FILE):
+    with _ORIG_OPEN(PROXY_FILE, "r", encoding="utf-8") as f:
       for line in f:
         val = line.strip()
         if val and not val.startswith("#"):
@@ -256,9 +271,9 @@ def _get_stems(text):
 
 
 def _compress_rule_with_ai(raw_instruction):
-  if not os.path.exists(KEY_FILE):
+  if not _ORIG_EXISTS(KEY_FILE):
     return raw_instruction
-  with open(KEY_FILE, "r", encoding="utf-8") as f:
+  with _ORIG_OPEN(KEY_FILE, "r", encoding="utf-8") as f:
     key = f.read().strip()
   if not key:
     return raw_instruction
@@ -315,9 +330,9 @@ def _add_memory_entry(raw_text, is_rule=False):
     kind = "fact"
 
   with _BRAIN_LOCK:
-    data = _load_brain_unlocked()
+    data = _load_brain()
     existing_low = {
-        item.get("text", "").strip().lower()
+        str(item.get("text", "")).strip().lower()
         for item in data["memory"]
         if isinstance(item, dict)
     }
@@ -328,7 +343,7 @@ def _add_memory_entry(raw_text, is_rule=False):
           "text": text,
           "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
       })
-      _save_brain_unlocked(data)
+      _save_brain(data)
       print(f"🧠 Ева сохранила в brain.json ({kind}): {text}")
 
 
@@ -339,7 +354,7 @@ def _remove_memory_entry(query):
   query_stems = _get_stems(kw) or {kw.lower()}
 
   with _BRAIN_LOCK:
-    data = _load_brain_unlocked()
+    data = _load_brain()
     items = data.get("memory", [])
     if not items:
       return 0
@@ -347,7 +362,7 @@ def _remove_memory_entry(query):
     scored = []
     max_score = 0
     for item in items:
-      line_low = item.get("text", "").lower()
+      line_low = str(item.get("text", "")).lower()
       score = sum(
           1 for st in query_stems if re.search(r"\b" + re.escape(st), line_low)
       )
@@ -362,7 +377,7 @@ def _remove_memory_entry(query):
     removed = len(items) - len(kept)
     if removed > 0:
       data["memory"] = kept
-      _save_brain_unlocked(data)
+      _save_brain(data)
     return removed
 
 
