@@ -19,7 +19,6 @@ SKILL_HELP = (
     "ПРОГРАММЫ И СИСТЕМА WINDOWS",
     [
         "• «Открой терминал / блокнот / калькулятор / диспетчер задач» — запуск программ",
-        "• «Выполни в терминале <команда>» — запуск команды в консоли",
         "• «Закрой <программа>» — завершение процесса",
         "• «Заблокируй экран / выключи / перезагрузи компьютер» — питание ПК",
         "• «Перезапустись / перезагрузи себя» — перезапуск помощника",
@@ -30,7 +29,7 @@ PROMPT_BLOCK_START = "# === SYSTEM_APPS_RULES ==="
 PROMPT_BLOCK_END = "# === END_SYSTEM_APPS_RULES ==="
 
 SYSTEM_PROMPT_RULES = f"""{PROMPT_BLOCK_START}
-УПРАВЛЕНИЕ ПРОГРАММАМИ, ТЕРМИНАЛОМ И СИСТЕМОЙ WINDOWS:
+УПРАВЛЕНИЕ ПРОГРАММАМИ И СИСТЕМОЙ WINDOWS:
 ВАЖНЫЕ ПРАВИЛА ПОВЕДЕНИЯ:
 - Если пользователь спрашивает «Как открыть / как запустить / как сделать что-то на компьютере» (например, «Как открыть терминал»), НЕ читай длинные пошаговые инструкции! Ответь одним коротким предложением и предложи сделать это сама: «Могу открыть терминал сама прямо сейчас — запускать?»
 - В своей обычной речи (вне квадратных тегов) НИКОГДА не пиши английские слова, названия клавиш и расширений (не пиши cmd, Win+R, Enter, exe), потому что голосовой движок их вырезает. Пиши только по-русски.
@@ -45,14 +44,11 @@ SYSTEM_PROMPT_RULES = f"""{PROMPT_BLOCK_START}
    - Настройки Windows -> [APP_OPEN: ms-settings:]
    - Панель управления -> [APP_OPEN: control]
    - Любая другая программа или путь -> [APP_OPEN: название_программы_или_путь]
-2. ВЫПОЛНИТЬ КОМАНДУ В ТЕРМИНАЛЕ (в видимом окне консоли): [CMD_RUN: команда]
-   - Например: [CMD_RUN: ipconfig] или [CMD_RUN: python --version]
-3. ВЫПОЛНИТЬ КОМАНДУ В ФОНЕ (без окна): [CMD_SILENT: команда]
-4. ЗАКРЫТЬ ПРОГРАММУ: [APP_CLOSE: имя_процесса]
+2. ЗАКРЫТЬ ПРОГРАММУ: [APP_CLOSE: имя_процесса]
    - Например: [APP_CLOSE: notepad] или [APP_CLOSE: chrome]
-5. ПИТАНИЕ И БЛОКИРОВКА ПК: [SYS_POWER: действие]
+3. ПИТАНИЕ И БЛОКИРОВКА ПК: [SYS_POWER: действие]
    - Доступные действия: lock (блокировка экрана), sleep (спящий режим), reboot (перезагрузка ПК), shutdown (выключение ПК), cancel (отмена выключения/перезагрузки).
-6. ПЕРЕЗАПУСК САМОГО ПОМОЩНИКА (ЕВЫ): [EVA_RESTART]
+4. ПЕРЕЗАПУСК САМОГО ПОМОЩНИКА (ЕВЫ): [EVA_RESTART]
    - Используй ТОЛЬКО когда пользователь просит перезапустить или перезагрузить именно тебя («перезапустись», «перезагрузи себя», «перезапусти Еву»). НЕ используй [SYS_POWER: reboot] для перезапуска самой программы!
 {PROMPT_BLOCK_END}"""
 
@@ -111,7 +107,6 @@ RU_NAMES = {
     "telegram.exe": "телеграм",
 }
 
-
 def _to_ru_name(raw_name):
   low = raw_name.strip().lower()
   if low in RU_NAMES:
@@ -120,7 +115,6 @@ def _to_ru_name(raw_name):
   if re.search(r"[а-яё]", clean, re.IGNORECASE):
     return clean
   return "программу"
-
 
 def _sync_prompt_rules():
   for _ in range(30):
@@ -146,7 +140,6 @@ def _sync_prompt_rules():
         pass
     time.sleep(2)
 
-
 threading.Thread(target=_sync_prompt_rules, daemon=True).start()
 def _get_saved_app_path(app_name):
   if not os.path.exists(KNOWLEDGE_FILE):
@@ -164,14 +157,12 @@ def _get_saved_app_path(app_name):
     pass
   return None
 
-
 def _save_app_path(app_name, exe_path):
   try:
     with open(KNOWLEDGE_FILE, "a", encoding="utf-8") as f:
       f.write(f"- APP_PATH_{app_name.lower()}: {exe_path}\n")
   except Exception:
     pass
-
 
 def _find_executable(name):
   saved = _get_saved_app_path(name)
@@ -206,7 +197,6 @@ def _find_executable(name):
             _save_app_path(name, full_path)
             return full_path
   return None
-
 
 def _open_app(raw_target):
   target = raw_target.strip().strip('"').strip("'")
@@ -249,38 +239,6 @@ def _open_app(raw_target):
     print(f"[Ошибка запуска '{target}']: {e}")
     return f"Не удалось открыть {ru_label}."
 
-
-def _run_cmd(command, visible=True):
-  cmd_text = command.strip()
-  if not cmd_text:
-    return "Пустая команда."
-  try:
-    if visible:
-      subprocess.Popen(
-          ["cmd.exe", "/c", "start", "cmd.exe", "/k", cmd_text],
-          cwd=os.path.expanduser("~"),
-          shell=False,
-      )
-      print(f"💻 Команда в терминале: {cmd_text}")
-      return "Выполняю команду в окне терминала."
-    else:
-      res = subprocess.run(
-          cmd_text,
-          shell=True,
-          capture_output=True,
-          text=True,
-          encoding="cp866",
-          errors="replace",
-          timeout=15,
-      )
-      out = (res.stdout or res.stderr or "").strip()
-      print(f"💻 Фоновая команда: {cmd_text} -> {out[:120]}")
-      return out[:300] if out else "Команда выполнена."
-  except Exception as e:
-    print(f"[Ошибка выполнения команды]: {e}")
-    return "Ошибка выполнения команды."
-
-
 def _close_app(process_name):
   proc = process_name.strip().strip('"')
   if not proc:
@@ -305,7 +263,6 @@ def _close_app(process_name):
     print(f"[Ошибка закрытия процесса]: {e}")
     return "Ошибка при закрытии программы."
 
-
 def _power_action(action):
   act = action.strip().lower()
   try:
@@ -328,7 +285,6 @@ def _power_action(action):
   except Exception as e:
     print(f"[Ошибка питания ПК]: {e}")
     return "Не удалось выполнить действие."
-
 
 def _restart_eva():
   def _worker():
@@ -371,15 +327,10 @@ def _restart_eva():
   threading.Thread(target=_worker, daemon=True).start()
   return ""
 
-
 def execute_tag(tag_name, arg=""):
-  """Исполняет системные теги [APP_OPEN], [CMD_RUN], [CMD_SILENT], [APP_CLOSE], [SYS_POWER], [EVA_RESTART]."""
+  """Исполняет системные теги [APP_OPEN], [APP_CLOSE], [SYS_POWER], [EVA_RESTART]."""
   if tag_name == "APP_OPEN":
     return _open_app(arg)
-  if tag_name == "CMD_RUN":
-    return _run_cmd(arg, visible=True)
-  if tag_name == "CMD_SILENT":
-    return _run_cmd(arg, visible=False)
   if tag_name == "APP_CLOSE":
     return _close_app(arg)
   if tag_name == "SYS_POWER":
