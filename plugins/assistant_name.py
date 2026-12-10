@@ -25,11 +25,11 @@ SKILL_HELP = (
 
 PROMPT_RULE = (
     "\n### СМЕНА ИМЕНИ АССИСТЕНТА (assistant_name):\n"
-    "- Если пользователь просит изменить твоё имя, назвать тебя по-другому "
-    "или обращаться к тебе новым именем — добавь в ответ тег [SET_NAME: НовоеИмя] "
-    "(только само имя с заглавной буквы, без лишних слов).\n"
-    "- Если пользователь просит вернуть прежнее или стандартное имя — добавь тег [RESET_NAME].\n"
-    "- Подтверди смену имени короткой живой фразой от нового лица.\n"
+    "- У пользователя есть полное право в любой момент дать тебе любое новое имя (мужское или женское: Вася, Макс, Джарвис, Алиса и т.д.).\n"
+    "- Если пользователь говорит «тебя зовут ...», «тебя звать ...», «называй себя ...», «смени имя на ...» или обращается к тебе новым именем — НИКОГДА не спорь и не говори, что тебя зовут Ева.\n"
+    "- Обязательно выведи в ответе тег [SET_NAME: НовоеИмя] (только имя с заглавной буквы) и коротко согласись от нового лица.\n"
+    "- Пример: Пользователь: «Ева тебя звать вася» -> Ответ: «Хорошо, теперь меня зовут Вася! [SET_NAME: Вася]»\n"
+    "- Если пользователь просит вернуть прежнее имя — добавь тег [RESET_NAME].\n"
 )
 
 
@@ -123,9 +123,14 @@ def _sync_prompt_file():
       with open(PROMPT_FILE, "r", encoding="utf-8") as f:
         text = f.read()
 
-    if "### СМЕНА ИМЕНИ АССИСТЕНТА (assistant_name):" not in text:
-      with open(PROMPT_FILE, "a", encoding="utf-8") as f:
-        f.write(PROMPT_RULE)
+    # Удаляем старый блок правила, если он был записан ранее, и пишем свежий
+    marker = "### СМЕНА ИМЕНИ АССИСТЕНТА (assistant_name):"
+    if marker in text:
+      text = text.split(marker)[0].rstrip() + "\n"
+
+    text = text + PROMPT_RULE
+    with open(PROMPT_FILE, "w", encoding="utf-8") as f:
+      f.write(text)
   except Exception as e:
     print(f"[assistant_name] Ошибка обновления prompt.txt: {e}")
 
@@ -151,8 +156,7 @@ def set_assistant_name(new_name):
 
 def _init_worker():
   _sync_prompt_file()
-  saved = get_saved_name()
-  _apply_name_to_runtime(saved)
+  _apply_name_to_runtime(get_saved_name())
 
 
 _apply_name_to_runtime(get_saved_name())
