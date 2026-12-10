@@ -1,4 +1,5 @@
 import ctypes
+import json
 import os
 import re
 import shutil
@@ -13,7 +14,8 @@ else:
   BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
-KNOWLEDGE_FILE = os.path.join(BASE_DIR, "knowledge.txt")
+BRAIN_FILE = os.path.join(BASE_DIR, "brain.json")
+_restarting_flag = False
 
 SKILL_HELP = (
     "ПРОГРАММЫ И СИСТЕМА WINDOWS",
@@ -53,7 +55,7 @@ SYSTEM_PROMPT_RULES = f"""{PROMPT_BLOCK_START}
 5. ПИТАНИЕ И БЛОКИРОВКА ПК: [SYS_POWER: действие]
    - Доступные действия: lock (блокировка экрана), sleep (спящий режим), reboot (перезагрузка ПК), shutdown (выключение ПК), cancel (отмена выключения/перезагрузки).
 6. ПЕРЕЗАПУСК САМОГО ПОМОЩНИКА (ЕВЫ): [EVA_RESTART]
-   - Используй ТОЛЬКО когда пользователь просит перезапустить или перезагрузить именно тебя («перезапустись», «перезагрузи себя», «перезапусти Еву»). НЕ используй [SYS_POWER: reboot] для перезапуска самой программы!
+   - Используй ТОЛЬКО когда пользователь просит перезапустить или перезагрузить именно тебя («перезапустись», «перезагрузи себя», «перезапусти Еву»). Выводи ТОЛЬКО тег [EVA_RESTART] без какого-либо дополнительного текста! НЕ используй [SYS_POWER: reboot] для перезапуска самой программы!
 {PROMPT_BLOCK_END}"""
 
 APP_ALIASES = {
@@ -82,7 +84,6 @@ APP_ALIASES = {
     "реестр": "regedit",
     "ножницы": "snippingtool",
 }
-
 RU_NAMES = {
     "cmd": "терминал",
     "cmd.exe": "терминал",
@@ -148,18 +149,18 @@ def _sync_prompt_rules():
 
 
 threading.Thread(target=_sync_prompt_rules, daemon=True).start()
+
+
 def _get_saved_app_path(app_name):
-  if not os.path.exists(KNOWLEDGE_FILE):
+  if not os.path.exists(BRAIN_FILE):
     return None
-  target_key = f"APP_PATH_{app_name.lower()}:"
   try:
-    with open(KNOWLEDGE_FILE, "r", encoding="utf-8") as f:
-      for line in f:
-        clean = line.lstrip("- ").strip()
-        if clean.lower().startswith(target_key):
-          path = clean.split(":", 1)[1].strip().strip('"')
-          if os.path.exists(path):
-            return path
+    with open(BRAIN_FILE, "r", encoding="utf-8") as f:
+      data = json.load(f)
+    paths = data.get("settings", {}).get("APP_PATHS", {})
+    path = paths.get(app_name.lower(), "").strip().strip('"')
+    if path and os.path.exists(path):
+      return path
   except Exception:
     pass
   return None
@@ -167,12 +168,21 @@ def _get_saved_app_path(app_name):
 
 def _save_app_path(app_name, exe_path):
   try:
-    with open(KNOWLEDGE_FILE, "a", encoding="utf-8") as f:
-      f.write(f"- APP_PATH_{app_name.lower()}: {exe_path}\n")
+    data = {}
+    if os.path.exists(BRAIN_FILE):
+      with open(BRAIN_FILE, "r", encoding="utf-8") as f:
+        loaded = json.load(f)
+      if isinstance(loaded, dict):
+        data = loaded
+    settings = data.setdefault("settings", {})
+    app_paths = settings.setdefault("APP_PATHS", {})
+    app_paths[app_name.lower()] = exe_path
+    tmp_path = BRAIN_FILE + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+      json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, BRAIN_FILE)
   except Exception:
     pass
-
-
 def _find_executable(name):
   saved = _get_saved_app_path(name)
   if saved:
@@ -331,6 +341,11 @@ def _power_action(action):
 
 
 def _restart_eva():
+  global _restarting_flag
+  if _restarting_flag:
+    return ""
+  _restarting_flag = True
+
   def _worker():
     try:
       speak_fn = getattr(sys, "_eva_speak_sync", None)
@@ -373,7 +388,6 @@ def _restart_eva():
 
 
 def execute_tag(tag_name, arg=""):
-  """Исполняет системные теги [APP_OPEN], [CMD_RUN], [CMD_SILENT], [APP_CLOSE], [SYS_POWER], [EVA_RESTART]."""
   if tag_name == "APP_OPEN":
     return _open_app(arg)
   if tag_name == "CMD_RUN":
