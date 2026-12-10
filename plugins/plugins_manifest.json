@@ -1,5 +1,5 @@
 {
-  "updated_at": 1796939900,
+  "updated_at": 1796940495,
   "files": {
     "00_ui_gui.py": "da0d483ac0560a0e927a768c4656548715b454fb5fe5fb750eefa3b11503ffea",
     "assistant_name.py": "8089182ce3e5f1de791129a126cf661f937e08702f389addb55ef529b4ca8f23",
@@ -14,7 +14,7 @@
     "onboarding.py": "4a2ddcfaf69fcbd4b2be717c6cab1bb80f59c83f5277f84fc8b245a9cea7f407",
     "proxy_manager.py": "4c13ce0c3f59cc52a92af86ba7c393bc726d0f71fdc452af4130bdf62f835a48",
     "reminders.py": "a04946859d74a59e024591b2ed344aaa58038824968f199fcbd4686136c3e3ff",
-    "telegram_bridge.py": "fbf8d23e64e79dc75a85aa8e82b0b516e51a75142fc413d3051731f1ee2b766f",
+    "telegram_bridge.py": "d45a4b37eb2a949507bd7406f80d3506170bb13c42d35b600cad892ebd373057",
     "ui_style.py": "1a4e792f54c9bdb25644fbd850059ba94fb814d4750760a6fc7383f8e46c6cb2",
     "voice_dictation.py": "775b171ee2fdc947c14bb4c57f4c0c917cc3f6979315e1720dc41de461108547",
     "voice_recorder.py": "94cf25c22cc7841e0eba40fb6dfc109a035d5389e6bade218e0c6832ab777e05",
