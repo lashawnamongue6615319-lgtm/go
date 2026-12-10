@@ -31,7 +31,6 @@ SAMPLE_RATE = 24000
 SKILL_HELP = (
     "ГОЛОС И ОЗВУЧКА",
     [
-        "• Как сменить голос — открыть сайт и получить инструкцию",
         "• Смени голос / Поменяй голос — применить скопированный голос",
         "• Замолчи / Тихо — мгновенно остановить речь",
     ],
@@ -49,7 +48,7 @@ def _ensure_prompt_rules():
     with open(PROMPT_FILE, "r", encoding="utf-8") as f:
       content = f.read()
 
-    if "FISH_V6_RU" in content:
+    if "FISH_V4_ONLY" in content:
       return
 
     cleaned_lines = []
@@ -68,7 +67,6 @@ def _ensure_prompt_rules():
           tag in line
           for tag in (
               "[FISH_VOICE]",
-              "[FISH_GUIDE]",
               "[FISH_HELP]",
               "[FISH_TTS_ON]",
               "[FISH_TTS_OFF]",
@@ -79,13 +77,13 @@ def _ensure_prompt_rules():
 
     base_text = "\n".join(cleaned_lines).rstrip()
     base_text += (
-        "\n\nГОЛОС И FISH AUDIO (НИЧЕГО НЕ ПИШИ ОТ СЕБЯ): <!-- FISH_V6_RU"
-        " -->\n- У тебя НЕТ встроенного голоса кроме тегов [FISH_GUIDE] и"
-        " [FISH_VOICE]. Никогда не отвечай «Сменяю голос» или «Меняю голос»"
-        " текстом без тега.\n- Пользователь: «как изменить голос» / «как"
-        " сменить голос» / «как поменять голос» -> ответ СТРОГО: [FISH_GUIDE]\n-"
-        " Пользователь: «смени голос» / «поменяй голос» / «установи голос» /"
-        " «новый голос» -> ответ СТРОГО: [FISH_VOICE]"
+        "\n\nГОЛОС И FISH AUDIO (НИЧЕГО НЕ ПИШИ ОТ СЕБЯ): <!-- FISH_V4_ONLY"
+        " -->\n- На ЛЮБОЙ вопрос или просьбу о смене/настройке голоса («как"
+        " изменить голос», «как сменить голос», «как поменять голос», «смени"
+        " голос», «поменяй голос», «установи новый голос», «добавь новый"
+        " голос», а также если пользователь говорит «скопировал» или «ключ"
+        " готов» при настройке голоса) выведи СТРОГО ТОЛЬКО тег [FISH_VOICE]"
+        " без единого слова от себя."
     )
 
     with open(PROMPT_FILE, "w", encoding="utf-8") as f:
@@ -180,11 +178,11 @@ def _extract_voice_id(text: str) -> str:
   )
   if m_url:
     return m_url.group(1)
-  m_any_hex = re.search(r"\b([a-fA-F0-9]{32})\b", text)
-  if m_any_hex:
-    return m_any_hex.group(1)
+  m_hex = re.fullmatch(r"\s*([a-fA-F0-9]{24,64})\s*", text)
+  if m_hex:
+    return m_hex.group(1)
   return ""
-  
+
 
 def _clean_text_for_tts(text: str) -> str:
   if not text:
@@ -275,10 +273,6 @@ def speak_fish_sync(text: str):
   clean = _clean_text_for_tts(text)
   if not clean:
     return
-  try:
-    print(f"Ева: {clean}", flush=True)
-  except Exception:
-    pass
   sentences = _split_sentences(clean)
   if not sentences:
     return
@@ -300,13 +294,21 @@ def stop_speaking():
   _stop_event.set()
 
 
-sys._eva_speak_sync = speak_fish_sync
-sys._eva_onboarding_speak = speak_fish_sync
+def _global_fish_speak(text: str):
+  clean = _clean_text_for_tts(text)
+  if not clean:
+    return
+  print(f"Ева: {clean}", flush=True)
+  speak_fish_sync(clean)
+
+
+sys._eva_speak_sync = _global_fish_speak
+sys._eva_onboarding_speak = _global_fish_speak
 
 
 async def _async_speak_hook(text: str):
   loop = asyncio.get_running_loop()
-  await loop.run_in_executor(None, speak_fish_sync, text)
+  await loop.run_in_executor(None, _global_fish_speak, text)
 
 
 def _install_main_hook():
@@ -322,33 +324,30 @@ def on_ready(core_api=None):
   _install_main_hook()
 
 
-def execute_tag(tag_name: str, arg: str = "") -> str:
+def execute_tag(tag_name: str, arg: str = "") -> bool:
   tag = (tag_name or "").strip().upper()
   if tag == "MUTE_NOW":
     stop_speaking()
-    return ""
-  if tag == "FISH_GUIDE":
-    try:
-      webbrowser.open(FISH_HOME_URL)
-    except Exception:
-      pass
-    return (
-        "Зарегистрируйся, выбери голос, скопируй его и скажи: смени голос."
-    )
+    return True
   if tag == "FISH_VOICE":
     clip = _read_clipboard()
     voice_id = _extract_voice_id(arg) or _extract_voice_id(clip)
     if voice_id:
       _save_voice(voice_id)
-      return "Готово, я установила новый голос."
+      _global_fish_speak("Готово, я установила новый голос.")
+      return True
     if clip and re.fullmatch(r"\s*[a-zA-Z0-9_-]{32,}\s*", clip):
       _save_fish_key(clip)
-      return "Ключ озвучки сохранён. Теперь выбери голос и скопируй его."
+      _global_fish_speak(
+          "Ключ озвучки сохранён. Теперь выбери голос и скопируй его."
+      )
+      return True
     try:
       webbrowser.open(FISH_HOME_URL)
     except Exception:
       pass
-    return (
-        "Зарегистрируйся, выбери голос, скопируй его и скажи: смени голос."
+    _global_fish_speak(
+        "Зарегистрируйся, выбери голос, скопируй и скажи: смени голос."
     )
-  return ""
+    return True
+  return False
