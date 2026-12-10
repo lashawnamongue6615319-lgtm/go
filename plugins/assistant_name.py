@@ -90,34 +90,20 @@ def _replace_stale_wake_text(text):
     text = re.sub(r"Жду обращения «[^»]+»", f"Жду обращения «{_CURRENT_NAME}»", text)
   return text
 
-
-def _sync_gui_header(gui_obj):
-  if gui_obj is None:
-    return
+def _update_header_labels(widget):
   try:
-    if hasattr(gui_obj, "root"):
-      gui_obj.root.title(f"{_CURRENT_NAME} — Голосовой помощник")
-
-      def _walk(widget):
-        try:
-          if widget.winfo_class() == "Label":
-            txt = str(widget.cget("text"))
-            if txt in (DEFAULT_NAME, f"✦ {DEFAULT_NAME}", f"✨ {DEFAULT_NAME}") or (
-                txt.startswith(("✦ ", "✨ ")) and len(txt) <= 30
-            ):
-              prefix = txt[:2] if txt.startswith(("✦ ", "✨ ")) else ""
-              widget.config(text=f"{prefix}{_CURRENT_NAME}")
-        except Exception:
-          pass
-        for child in widget.winfo_children():
-          _walk(child)
-
-      _walk(gui_obj.root)
-
-    if hasattr(gui_obj, "status_label") and "Жду имя «" in gui_obj.status_label.cget("text"):
-      gui_obj.status_label.config(text=f"● Статус: Жду имя «{_CURRENT_NAME}»...")
+    if widget.winfo_class() == "Label":
+      txt = str(widget.cget("text"))
+      if txt in (DEFAULT_NAME, f"✦ {DEFAULT_NAME}", f"✨ {DEFAULT_NAME}") or (
+          txt.startswith(("✦ ", "✨ ")) and len(txt) <= 30
+      ):
+        prefix = txt[:2] if txt.startswith(("✦ ", "✨ ")) else ""
+        widget.config(text=f"{prefix}{_CURRENT_NAME}")
+    for child in widget.winfo_children():
+      _update_header_labels(child)
   except Exception:
     pass
+
 def _patch_gui_and_stdout():
   global _HOOKS_INSTALLED
   ui_mod = sys.modules.get("00_ui_gui")
@@ -126,39 +112,33 @@ def _patch_gui_and_stdout():
     ui_mod._get_current_wake_name = lambda: _CURRENT_NAME
 
     cls = getattr(ui_mod, "EvaGUI", None)
-    if cls:
-      if hasattr(cls, "__init__"):
-        orig_init = cls.__init__
+    if cls and hasattr(cls, "_append_log"):
+      orig_append = cls._append_log
 
-        def patched_init(self, *args, **kwargs):
-          orig_init(self, *args, **kwargs)
-          _sync_gui_header(self)
+      def patched_append(self, line):
+        if isinstance(line, str):
+          if _CURRENT_NAME != DEFAULT_NAME and line.startswith("Ева:"):
+            line = f"{_CURRENT_NAME}:" + line[4:]
+          line = _replace_stale_wake_text(line)
+        orig_append(self, line)
+        try:
+          if hasattr(self, "root"):
+            self.root.title(f"{_CURRENT_NAME} — Голосовой помощник")
+            _update_header_labels(self.root)
+          if hasattr(self, "status_label") and "Жду имя «" in self.status_label.cget("text"):
+            self.status_label.config(text=f"● Статус: Жду имя «{_CURRENT_NAME}»...")
+          if _CURRENT_NAME != DEFAULT_NAME and (
+              f"] {_CURRENT_NAME}:" in line
+              or self.log_box.get("end-2l", "end-1l").find(f"] {_CURRENT_NAME}:") != -1
+          ):
+            self.log_box.config(state="normal")
+            self.log_box.tag_remove("sys", "end-2l", "end-1l")
+            self.log_box.tag_add("eva", "end-2l", "end-1l")
+            self.log_box.config(state="disabled")
+        except Exception:
+          pass
 
-        cls.__init__ = patched_init
-
-      if hasattr(cls, "_append_log"):
-        orig_append = cls._append_log
-
-        def patched_append(self, line):
-          if isinstance(line, str):
-            if _CURRENT_NAME != DEFAULT_NAME and line.startswith("Ева:"):
-              line = f"{_CURRENT_NAME}:" + line[4:]
-            line = _replace_stale_wake_text(line)
-          orig_append(self, line)
-          _sync_gui_header(self)
-          try:
-            if _CURRENT_NAME != DEFAULT_NAME and (
-                f"] {_CURRENT_NAME}:" in line
-                or self.log_box.get("end-2l", "end-1l").find(f"] {_CURRENT_NAME}:") != -1
-            ):
-              self.log_box.config(state="normal")
-              self.log_box.tag_remove("sys", "end-2l", "end-1l")
-              self.log_box.tag_add("eva", "end-2l", "end-1l")
-              self.log_box.config(state="disabled")
-          except Exception:
-            pass
-
-        cls._append_log = patched_append
+      cls._append_log = patched_append
 
   if not _HOOKS_INSTALLED:
     _HOOKS_INSTALLED = True
