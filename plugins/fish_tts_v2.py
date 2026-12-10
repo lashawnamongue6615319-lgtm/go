@@ -26,6 +26,7 @@ PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
 FISH_HOME_URL = "https://fish." + "audio/"
 FISH_API_URL = "https://api." + "fish.audio/v1/tts"
 FISH_MODEL = "s1"
+FISH_FREE_MODEL = "s2.1-pro-free"
 SAMPLE_RATE = 24000
 
 SKILL_HELP = ()
@@ -125,8 +126,6 @@ def _load_saved_voice() -> str:
     except Exception:
       pass
   return ""
-
-
 def _save_voice(voice_id: str):
   try:
     with open(FISH_VOICE_FILE, "w", encoding="utf-8") as f:
@@ -177,47 +176,47 @@ def _read_clipboard_text() -> str:
     finally:
       user32.CloseClipboard()
   return text.strip()
-def _extract_voice_id(text: str) -> str:
-  match = re.search(r"\b([a-fA-F0-9]{32})\b", text.strip())
-  return match.group(1).lower() if match else ""
 
 
-def _extract_fish_key(text: str) -> str:
-  clean = text.strip().strip("\"'`")
-  if not clean or " " in clean or "\n" in clean or clean.startswith("http"):
+def _extract_token_from_text(raw: str) -> str:
+  if not raw:
     return ""
-  if clean.startswith("sk-or-") or "://" in clean:
-    return ""
-  if re.fullmatch(r"[A-Za-z0-9_-]{24,128}", clean):
+  clean = raw.strip().strip("\"'`<>[]()")
+  if re.fullmatch(r"[A-Za-z0-9_-]{32,128}", clean):
     return clean
+  matches = re.findall(r"\b[A-Za-z0-9_-]{32,128}\b", raw)
+  for m in matches:
+    if not m.lower().startswith("http"):
+      return m
   return ""
 
 
-FISH_VOICE_ID = _load_saved_voice()
-_hook_installed = False
-_waiting_for_key = False
-_stop_event = threading.Event()
-_client_cache = {"proxy": "__INIT__", "client": None}
-_client_lock = threading.Lock()
-
-
 def _get_proxy() -> str | None:
-  if "EVA_ACTIVE_PROXY" in os.environ:
-    px = os.environ["EVA_ACTIVE_PROXY"].strip()
-    return None if not px or px.lower() == "direct" else px
   if os.path.exists(PROXY_FILE):
     try:
       with open(PROXY_FILE, "r", encoding="utf-8") as f:
-        for line in f:
-          s = line.strip()
-          if s and not s.startswith("#"):
-            return None if s.lower() == "direct" else s
+        p = f.read().strip()
+        if p and not p.startswith("#"):
+          return p
     except Exception:
       pass
   return None
 
 
-def _get_http_client(force_reset: bool = False, ignore_proxy: bool = False) -> httpx.Client:
+FISH_API_KEY = _load_fish_key()
+FISH_VOICE_ID = _load_saved_voice()
+
+_stop_event = threading.Event()
+_speak_lock = threading.Lock()
+_wizard_state = "IDLE"
+_client_lock = threading.Lock()
+_client_cache = {"proxy": "__UNSET__", "client": None}
+_active_model = FISH_MODEL
+
+
+def _get_http_client(
+    force_reset: bool = False, ignore_proxy: bool = False
+) -> httpx.Client:
   proxy_url = None if ignore_proxy else _get_proxy()
   with _client_lock:
     if (
@@ -241,34 +240,27 @@ def _get_http_client(force_reset: bool = False, ignore_proxy: bool = False) -> h
 
 
 def _clean_text_for_fish(text: str) -> str:
-  clean = re.sub(r"\[([A-Z0-9_]+)(?::\s*[^\]]+)?\]", "", text)
-  clean = clean.replace("*", "").replace("#", "").replace("`", "").strip()
-  return clean
+  if not text:
+    return ""
+  cleaned = re.sub(r"\[[A-Z0-9_]+(?::[^\]]*)?\]", "", text)
+  cleaned = cleaned.replace("*", "").replace("#", "").replace("`", "")
+  cleaned = _strip_emojis(cleaned)
+  cleaned = re.sub(r"\s+", " ", cleaned).strip()
+  return cleaned
 
 
 def _split_sentences(text: str) -> list[str]:
-  parts = re.split(r"(?<=[.!?…])\s+", text.strip())
-  result = []
-  buf = ""
-  for p in parts:
-    p = p.strip()
-    if not p:
-      continue
-    if len(buf) + len(p) < 18:
-      buf = (buf + " " + p).strip()
+  parts = re.split(r"(?<=[.!?…])\s+|\n+", text)
+  sentences = [p.strip() for p in parts if p and p.strip()]
+  if not sentences:
+    return []
+  merged = []
+  for s in sentences:
+    if merged and len(merged[-1]) < 18:
+      merged[-1] = f"{merged[-1]} {s}"
     else:
-      if buf:
-        result.append(buf)
-      buf = p
-  if buf:
-    result.append(buf)
-  return result if result else [text.strip()]
-
-
-_ACTIVE_FISH_MODEL = "s1"
-_FALLBACK_FREE_MODEL = "s2.1-pro-free"
-
-
+      merged.append(s)
+  return merged
 def _stream_sentence_to_queue(
     client: httpx.Client,
     headers: dict,
@@ -278,33 +270,25 @@ def _stream_sentence_to_queue(
     error_flag: threading.Event,
     status_holder: dict,
 ):
-  global _ACTIVE_FISH_MODEL
-  clean_sent = _clean_text_for_tts(sentence)
-  if not clean_sent or _stop_event.is_set():
-    return
-
+  global _active_model
   payload = {
-      "text": clean_sent,
+      "text": sentence,
       "format": "pcm",
       "sample_rate": SAMPLE_RATE,
       "latency": "balanced",
   }
-  ref_id = _get_reference_id()
-  if ref_id:
-    payload["reference_id"] = ref_id
+  if FISH_VOICE_ID:
+    payload["reference_id"] = FISH_VOICE_ID
 
   req_headers = dict(headers)
-  req_headers["model"] = _ACTIVE_FISH_MODEL
+  req_headers["model"] = _active_model
 
   try:
     with client.stream(
-        "POST",
-        _API_TTS_URL,
-        headers=req_headers,
-        content=msgpack.packb(payload),
+        "POST", FISH_API_URL, json=payload, headers=req_headers
     ) as resp:
-      if resp.status_code == 402 and _ACTIVE_FISH_MODEL != _FALLBACK_FREE_MODEL:
-        _ACTIVE_FISH_MODEL = _FALLBACK_FREE_MODEL
+      if resp.status_code == 402 and _active_model != FISH_FREE_MODEL:
+        _active_model = FISH_FREE_MODEL
         status_holder["switched_free"] = True
         error_flag.set()
         return
@@ -333,36 +317,31 @@ def _stream_sentence_to_queue(
 
 
 def speak_fish_sync(text: str, retry: bool = True) -> bool:
-  api_key = _load_fish_key()
-  if not api_key:
-    print("[Fish Audio] Нет ключа доступа в key/FISH_API_KEY.txt", flush=True)
-    return False
+  global FISH_API_KEY, FISH_VOICE_ID, _active_model
+  if not FISH_API_KEY:
+    FISH_API_KEY = _load_fish_key()
+  if not FISH_VOICE_ID:
+    FISH_VOICE_ID = _load_saved_voice()
 
   clean = _clean_text_for_fish(text)
-  if not clean:
-    return True
+  if not clean or not FISH_API_KEY:
+    return False
+
+  sentences = _split_sentences(clean)
+  if not sentences:
+    return False
 
   _stop_event.clear()
-  sentences = _split_sentences(clean)
   headers = {
-      "Authorization": f"Bearer {api_key}",
+      "Authorization": f"Bearer {FISH_API_KEY}",
       "Content-Type": "application/json",
-      "model": FISH_MODEL,
+      "model": _active_model,
   }
 
-  audio_q: queue.Queue = queue.Queue(maxsize=64)
+  audio_q: queue.Queue = queue.Queue()
   first_chunk_ok = threading.Event()
   error_flag = threading.Event()
   status_holder = {"switched_free": False}
-  # ... внутри _producer:
-  # _stream_sentence_to_queue(client, headers, sent, audio_q, first_chunk_ok, error_flag, status_holder)
-
-  if error_flag.is_set() or not first_chunk_ok.is_set():
-    if status_holder["switched_free"] and not _stop_event.is_set():
-      return speak_fish_sync(text, retry=retry)
-    if retry and not _stop_event.is_set():
-      return speak_fish_sync(text, retry=False)
-    return False
 
   def _producer():
     try:
@@ -371,7 +350,13 @@ def speak_fish_sync(text: str, retry: bool = True) -> bool:
         if _stop_event.is_set() or error_flag.is_set():
           break
         _stream_sentence_to_queue(
-            client, headers, sent, audio_q, first_chunk_ok, error_flag
+            client,
+            headers,
+            sent,
+            audio_q,
+            first_chunk_ok,
+            error_flag,
+            status_holder,
         )
     finally:
       audio_q.put(None)
@@ -387,6 +372,8 @@ def speak_fish_sync(text: str, retry: bool = True) -> bool:
     first_chunk_ok.wait(timeout=0.05)
 
   if error_flag.is_set() or not first_chunk_ok.is_set():
+    if status_holder["switched_free"] and not _stop_event.is_set():
+      return speak_fish_sync(text, retry=retry)
     if retry and not _stop_event.is_set():
       return speak_fish_sync(text, retry=False)
     return False
@@ -398,135 +385,188 @@ def speak_fish_sync(text: str, retry: bool = True) -> bool:
       while True:
         if _stop_event.is_set():
           break
-        chunk = audio_q.get()
-        if chunk is None:
+        item = audio_q.get()
+        if item is None:
           break
-        stream.write(chunk)
-      if not _stop_event.is_set():
-        time.sleep(0.25)
+        stream.write(item)
+    return True
   except Exception as e:
-    print(f"[Fish Audio] Ошибка аудиовыхода: {e}", flush=True)
+    print(f"[Fish Audio] Ошибка вывода звука: {e}")
     return False
 
-  return True
 
-
-def _global_fish_speak(clean_text: str):
-  if getattr(sys, "_eva_onboarding_active", False):
+def _print_eva_chat(clean: str):
+  if not clean:
     return
-  display_text = _strip_emojis(clean_text or "")
-  if display_text:
-    print(f"Ева: {display_text}", flush=True)
-    speak_fish_sync(display_text)
-
-
-async def _global_fish_speak_async(clean_text: str):
-  if getattr(sys, "_eva_onboarding_active", False):
-    return
-  display_text = _strip_emojis(clean_text or "")
-  if display_text:
-    print(f"Ева: {display_text}", flush=True)
-    await asyncio.to_thread(speak_fish_sync, display_text)
-
-
-sys._eva_speak_sync = _global_fish_speak
-sys._eva_onboarding_speak = speak_fish_sync
-
-
-def _wait_and_save_fish_key():
-  global _waiting_for_key
-  if _waiting_for_key:
-    return
-  _waiting_for_key = True
   try:
-    deadline = time.time() + 600
-    while time.time() < deadline and not _load_fish_key():
-      try:
-        clip = _read_clipboard_text()
-        found_key = _extract_fish_key(clip)
-        if found_key:
-          _save_fish_key(found_key)
-          msg = (
-              "Ключ сохранён! Теперь скопируй идентификатор нужного голоса"
-              " и скажи: Смени голос."
-          )
-          print(f"[Голос] {msg}", flush=True)
-          speak_fish_sync(msg)
-          return
-      except Exception:
-        pass
-      time.sleep(0.5)
-  finally:
-    _waiting_for_key = False
-
-
-def _delayed_install_hook():
-  global _hook_installed
-  for _ in range(40):
     main_mod = sys.modules.get("__main__")
-    if main_mod:
-      if hasattr(main_mod, "speak_sync") and not _hook_installed:
-        main_mod.speak_sync = _global_fish_speak
-        _hook_installed = True
-      if hasattr(main_mod, "speak"):
-        main_mod.speak = _global_fish_speak_async
-      if _hook_installed:
-        return
-    time.sleep(0.05)
-
-
-def execute_tag(tag_name: str, arg: str = ""):
-  global FISH_VOICE_ID
-  if tag_name == "MUTE_NOW":
-    _stop_event.set()
-    try:
-      sd.stop()
-    except Exception:
-      pass
-    print("[Голос] Ева замолчала.", flush=True)
-    return True
-
-  elif tag_name in ("FISH_VOICE", "FISH_HELP"):
-    if not _load_fish_key():
-      clip_key = _extract_fish_key(_read_clipboard_text())
-      if clip_key:
-        _save_fish_key(clip_key)
-        msg = (
-            "Ключ сохранён! Теперь скопируй идентификатор нужного голоса"
-            " и скажи: Смени голос."
-        )
-        print(f"[Голос] {msg}", flush=True)
-        speak_fish_sync(msg)
-        return True
-
-      ask_key_msg = (
-          "Я открыла сайт. Зарегистрируйся, создай и скопируй"
-          " ключ доступа — я сразу его добавлю."
-      )
-      print(f"[Голос] {ask_key_msg}", flush=True)
-      webbrowser.open(FISH_HOME_URL)
-      threading.Thread(target=_wait_and_save_fish_key, daemon=True).start()
-      return True
-
-    new_id = _extract_voice_id(arg) if arg else ""
-    if not new_id:
-      new_id = _extract_voice_id(_read_clipboard_text())
-
-    if new_id:
-      FISH_VOICE_ID = new_id
-      _save_voice(new_id)
-      print(f"[Голос] Готово! Установлен новый голос: {new_id}", flush=True)
-      speak_fish_sync("Готово, новый голос применён!")
-      return True
+    ts = time.strftime("%H:%M")
+    line = f"[{ts}] Ева: {clean}\n"
+    if (
+        main_mod
+        and hasattr(main_mod, "log_box")
+        and hasattr(main_mod, "root")
+    ):
+      def _insert():
+        try:
+          main_mod.log_box.insert("end", line)
+          main_mod.log_box.see("end")
+        except Exception:
+          pass
+      main_mod.root.after(0, _insert)
     else:
-      ask_id_msg = (
-          "Скопируй идентификатор нужного голоса и скажи: Смени голос."
+      print(line, end="")
+  except Exception:
+    pass
+
+
+def _global_fish_speak(text: str):
+  if getattr(sys, "_eva_onboarding_active", False):
+    return
+  clean = _clean_text_for_fish(text)
+  if not clean:
+    return
+  _print_eva_chat(clean)
+  with _speak_lock:
+    speak_fish_sync(clean)
+
+
+def _onboarding_fish_speak(text: str):
+  clean = _clean_text_for_fish(text)
+  if not clean:
+    return
+  with _speak_lock:
+    speak_fish_sync(clean)
+
+
+async def _async_fish_speak(text: str):
+  await asyncio.to_thread(_global_fish_speak, text)
+
+
+def _install_global_tts_hook():
+  sys._eva_speak_sync = _global_fish_speak
+  sys._eva_onboarding_speak = _onboarding_fish_speak
+  main_mod = sys.modules.get("__main__")
+  if main_mod is not None:
+    if hasattr(main_mod, "speak"):
+      main_mod.speak = _async_fish_speak
+    if hasattr(main_mod, "speak_sync"):
+      main_mod.speak_sync = _global_fish_speak
+    if hasattr(main_mod, "say"):
+      main_mod.say = _global_fish_speak
+
+
+_install_global_tts_hook()
+def _wizard_guide_and_watch():
+  global FISH_API_KEY, FISH_VOICE_ID, _wizard_state, _active_model
+  _wizard_state = "WAIT_KEY"
+  try:
+    webbrowser.open(FISH_HOME_URL)
+  except Exception:
+    pass
+
+  _global_fish_speak(
+      "Открыла сайт Фиш Аудио. Нажмите Sign In, войдите через почту Гугл и"
+      " скопируйте ваш ключ АПИ. Я жду и подхвачу его автоматически."
+  )
+
+  initial_clip = _read_clipboard_text()
+  detected_key = ""
+  deadline_key = time.time() + 180
+
+  while time.time() < deadline_key and _wizard_state == "WAIT_KEY":
+    time.sleep(1.0)
+    clip = _read_clipboard_text()
+    if not clip or clip == initial_clip:
+      continue
+    token = _extract_token_from_text(clip)
+    if token and token != FISH_API_KEY:
+      detected_key = token
+      break
+
+  if not detected_key:
+    _wizard_state = "IDLE"
+    _global_fish_speak(
+        "Время ожидания ключа вышло. Когда скопируете ключ, скажите: Ева, смени голос."
+    )
+    return
+
+  FISH_API_KEY = detected_key
+  _active_model = FISH_MODEL
+  _save_fish_key(detected_key)
+  _wizard_state = "WAIT_VOICE"
+
+  _global_fish_speak(
+      "Отлично, новый ключ АПИ сохранила! Теперь на сайте откройте каталог"
+      " голосов, выберите понравившийся голос и скопируйте его идентификатор. Я"
+      " снова подхвачу его из буфера."
+  )
+
+  last_clip = _read_clipboard_text()
+  detected_voice = ""
+  deadline_voice = time.time() + 180
+
+  while time.time() < deadline_voice and _wizard_state == "WAIT_VOICE":
+    time.sleep(1.0)
+    clip = _read_clipboard_text()
+    if not clip or clip == last_clip:
+      continue
+    token = _extract_token_from_text(clip)
+    if token and token != FISH_API_KEY:
+      detected_voice = token
+      break
+
+  _wizard_state = "IDLE"
+  if not detected_voice:
+    _global_fish_speak(
+        "Идентификатор голоса не скопирован, оставила текущий голос."
+    )
+    return
+
+  FISH_VOICE_ID = detected_voice
+  _save_voice(detected_voice)
+  _global_fish_speak("Новый голос успешно установлен! Теперь я звучу так.")
+
+
+def execute_tag(tag_name: str, arg: str = "") -> str:
+  global FISH_API_KEY, FISH_VOICE_ID, _wizard_state, _active_model
+  tag = (tag_name or "").strip().upper()
+  arg = (arg or "").strip()
+
+  if tag == "MUTE_NOW":
+    _stop_event.set()
+    return ""
+
+  if tag == "FISH_VOICE":
+    if arg:
+      token = _extract_token_from_text(arg)
+      if token:
+        if _wizard_state == "WAIT_KEY":
+          FISH_API_KEY = token
+          _active_model = FISH_MODEL
+          _save_fish_key(token)
+          _wizard_state = "WAIT_VOICE"
+          return (
+              "Ключ АПИ сохранила. Теперь скопируйте идентификатор выбранного"
+              " голоса на сайте."
+          )
+        else:
+          FISH_VOICE_ID = token
+          _save_voice(token)
+          _wizard_state = "IDLE"
+          return "Новый голос успешно установлен."
+
+    if _wizard_state != "IDLE":
+      return (
+          "Мастер смены голоса уже запущен. Просто скопируйте ключ или"
+          " идентификатор голоса."
       )
-      print(f"[Голос] {ask_id_msg}", flush=True)
-      speak_fish_sync(ask_id_msg)
-      return True
 
-  return False
+    threading.Thread(target=_wizard_guide_and_watch, daemon=True).start()
+    return ""
+
+  return None
 
 
-threading.Thread(target=_delayed_install_hook, daemon=True).start()
+def on_ready(core_api=None):
+  _install_global_tts_hook()
