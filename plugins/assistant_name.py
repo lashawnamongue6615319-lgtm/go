@@ -83,6 +83,14 @@ def _build_wake_forms(name):
   return tuple(seen)
 
 
+def _replace_stale_wake_text(text):
+  if not isinstance(text, str):
+    return text
+  if "Жду обращения «" in text:
+    text = re.sub(r"Жду обращения «[^»]+»", f"Жду обращения «{_CURRENT_NAME}»", text)
+  return text
+
+
 def _patch_gui_and_stdout():
   global _HOOKS_INSTALLED
   ui_mod = sys.modules.get("00_ui_gui")
@@ -95,14 +103,19 @@ def _patch_gui_and_stdout():
       orig_append = cls._append_log
 
       def patched_append(self, line):
-        if _CURRENT_NAME != DEFAULT_NAME and isinstance(line, str):
-          if line.startswith("Ева:"):
+        if isinstance(line, str):
+          if _CURRENT_NAME != DEFAULT_NAME and line.startswith("Ева:"):
             line = f"{_CURRENT_NAME}:" + line[4:]
+          line = _replace_stale_wake_text(line)
         orig_append(self, line)
         try:
-          if _CURRENT_NAME != DEFAULT_NAME and f"] {_CURRENT_NAME}:" in line or (
-              _CURRENT_NAME != DEFAULT_NAME
-              and self.log_box.get("end-2l", "end-1l").find(f"] {_CURRENT_NAME}:") != -1
+          if hasattr(self, "root"):
+            self.root.title(f"{_CURRENT_NAME} — Голосовой помощник")
+          if hasattr(self, "status_label") and "Жду имя «" in self.status_label.cget("text"):
+            self.status_label.config(text=f"● Статус: Жду имя «{_CURRENT_NAME}»...")
+          if _CURRENT_NAME != DEFAULT_NAME and (
+              f"] {_CURRENT_NAME}:" in line
+              or self.log_box.get("end-2l", "end-1l").find(f"] {_CURRENT_NAME}:") != -1
           ):
             self.log_box.config(state="normal")
             self.log_box.tag_remove("sys", "end-2l", "end-1l")
@@ -119,11 +132,13 @@ def _patch_gui_and_stdout():
 
     class _StreamHook:
       def write(self, s):
-        if _CURRENT_NAME != DEFAULT_NAME and isinstance(s, str):
-          if s.startswith("Ева:"):
-            s = f"{_CURRENT_NAME}:" + s[4:]
-          elif "\nЕва:" in s:
-            s = s.replace("\nЕва:", f"\n{_CURRENT_NAME}:")
+        if isinstance(s, str):
+          if _CURRENT_NAME != DEFAULT_NAME:
+            if s.startswith("Ева:"):
+              s = f"{_CURRENT_NAME}:" + s[4:]
+            elif "\nЕва:" in s:
+              s = s.replace("\nЕва:", f"\n{_CURRENT_NAME}:")
+          s = _replace_stale_wake_text(s)
         return orig_stdout.write(s)
 
       def flush(self):
