@@ -1,8 +1,8 @@
 {
-  "updated_at": 1796907691,
+  "updated_at": 1796908030,
   "files": {
     "00_ui_gui.py": "b6a24f9e13562d5ee9ff4ac336d27c73f2b0b45f9547b25d6c4ae3dbcf9d8d2d",
-    "assistant_name.py": "1e567e52bad4edd592fe89dc6de1a6cefba63edf24f6610dc5854893dd4847e7",
+    "assistant_name.py": "20387c3371a8fab001b2136e76401a58683e3d2bd769f27adbc79653afd5098f",
     "autostart_manager.py": "78c83a2a32fe642c4e0460100e45b425a74886fd4bb86b7541c8be0ed36e99bd",
     "browser_youtube.py": "338ea658b3bc0222bdded7916ab18585550623aae88cda01d779a0dc021ab08d",
     "datetime_info.py": "1af34414b8638a77ab413b9b097345d3bcadfded1eb647e67f8b55c49944cce3",
