@@ -32,7 +32,8 @@ SKILL_HELP = (
     "ПАМЯТЬ И САМООБУЧЕНИЕ",
     [
         "• «Запомни, что...» или «Запиши правило...» — сохранить в единый brain.json",
-        "• «Забудь про...» или «Удали правило...» — удалить из памяти",
+        "• «Измени пункт N на...» — перезаписать факт или правило в памяти",
+        "• «Забудь про...» или «Удали пункт N» — удалить запись из памяти",
     ],
 )
 
@@ -41,8 +42,9 @@ PROMPT_BLOCK_END = "# === END_MEMORY_BRAIN_RULES ==="
 
 MEMORY_PROMPT_RULES = f"""{PROMPT_BLOCK_START}
 ЕДИНАЯ ДОЛГОВРЕМЕННАЯ ПАМЯТЬ И ПРАВИЛА (КРИТИЧЕСКИ ВАЖНО):
-1. ЗАПОМНИТЬ ЛЮБОЙ ФАКТ ИЛИ ПРАВИЛО: Если пользователь просит запомнить личную информацию, предпочтение, настройку, факт или правило поведения/команду («запомни...», «запиши...», «научись...», «когда я говорю X, делай Y», «сделай и запомни») — ОБЯЗАТЕЛЬНО выведи тег [REMEMBER: краткий факт или чёткое правило с нужными тегами действий] и коротко подтверди по-русски. Никогда не говори «запомнила» без этого тега! Если пользователь просил «сделай и запомни», выведи И теги самого действия, И тег [REMEMBER: ...].
-2. ЗАБЫТЬ ФАКТ ИЛИ ПРАВИЛО: Если пользователь просит забыть или удалить что-то из памяти или правил («забудь...», «удали из памяти...», «удали правило...») — ОБЯЗАТЕЛЬНО выведи тег [FORGET: ключевое слово] и коротко подтверди.
+1. ЗАПОМНИТЬ ФАКТ ИЛИ ПРАВИЛО: Если пользователь просит запомнить личную информацию, предпочтение, настройку, факт или правило поведения/команду («запомни...», «запиши...», «научись...», «когда я говорю X, делай Y», «сделай и запомни») — ОБЯЗАТЕЛЬНО выведи тег [REMEMBER: краткий факт или чёткое правило] и коротко подтверди по-русски. НИКОГДА не говори «запомнила» или «записано» без тега [REMEMBER: ...]! Если пользователь просил «сделай и запомни», выведи И теги самого действия, И тег [REMEMBER: ...].
+2. ЗАБЫТЬ ФАКТ ИЛИ ПРАВИЛО: Все записи в твоей памяти пронумерованы как, [2], [3] и т.д. Если пользователь просит забыть или удалить запись («забудь про...», «удали пункт 7», «удали из памяти...») — ОБЯЗАТЕЛЬНО выведи тег [FORGET: номер_пункта_или_ключевое_слово] (например [FORGET: 7] или [FORGET: имя]) и коротко подтверди.
+3. ИЗМЕНИТЬ ИЛИ ПЕРЕЗАПИСАТЬ ЗАПИСЬ: Если пользователь просит изменить существующий факт («измени на...», «исправь пункт 3 на...», «меня теперь зовут...») — ОБЯЗАТЕЛЬНО выведи СРАЗУ ДВА тега: сначала [FORGET: номер_пункта_или_старое_слово], а сразу за ним [REMEMBER: обновлённый факт полностью]. Без тега [REMEMBER: ...] новая информация НЕ сохранится! НИКОГДА не ври, что изменила запись, если не вывела [REMEMBER: ...].
 {PROMPT_BLOCK_END}"""
 
 STOP_WORDS = {
@@ -52,10 +54,13 @@ STOP_WORDS = {
     "это", "то", "все", "всё", "мой", "моя", "мое", "моё", "мои",
     "мою", "моем", "моём", "меня", "мне", "мной", "тебя", "тебе",
     "пользователь", "пользователя", "пользователю", "пользователем",
-    "ева", "еву", "еве", "евой", "забудь", "удали", "сотри", "правило", "факт",
+    "ева", "еву", "еве", "евой", "забудь", "удали", "сотри", "правило",
+    "факт", "пункт", "строку", "запись", "номер",
 }
 
 _SETTING_RE = re.compile(r"^([A-Z0-9_а-яА-ЯёЁ-]+)\s*[:=]\s*(.*)$")
+_NUM_QUERY_RE = re.compile(r"^(?:пункт|строка|запись|номер|№|#)?\s*(\d+)\s*$", re.IGNORECASE)
+_LEAD_NUM_RE = re.compile(r"^\[?\d+\]?\s*[.):-]?\s*")
 
 
 def _norm_path(p):
@@ -107,11 +112,12 @@ def _render_virtual_knowledge(data):
   if isinstance(memory, list):
     if lines and memory:
       lines.append("")
-    for item in memory:
+    for idx, item in enumerate(memory, start=1):
       if isinstance(item, dict):
         txt = str(item.get("text", "")).strip()
         if txt:
-          lines.append(f"- {txt}")
+          item_id = item.get("id") if isinstance(item.get("id"), int) else idx
+          lines.append(f"- [{item_id}] {txt}")
   return "\n".join(lines) + ("\n" if lines else "")
 
 
@@ -137,6 +143,7 @@ def _ingest_text_into_brain(text, default_kind="fact", replace_all=False):
           new_settings[m.group(1)] = m.group(2).strip()
           continue
       clean = s[2:].strip() if s.startswith("- ") else s
+      clean = _LEAD_NUM_RE.sub("", clean).strip()
       if clean and clean.lower() not in existing_low:
         kept_mem.append({
             "id": len(kept_mem) + 1,
@@ -319,15 +326,14 @@ def _compress_rule_with_ai(raw_instruction):
 
 
 def _add_memory_entry(raw_text, is_rule=False):
-  text = raw_text.strip()
+  text = _LEAD_NUM_RE.sub("", raw_text.strip()).strip()
   if not text:
     return
-  has_tags = bool(re.search(r"\[[A-Z0-9_]+(?::[^\]]*)?\]", text))
-  if is_rule or has_tags:
+  if is_rule:
     text = _compress_rule_with_ai(text)
     kind = "rule"
   else:
-    kind = "fact"
+    kind = "rule" if re.search(r"\[[A-Z0-9_]+(?::[^\]]*)?\]", text) else "fact"
 
   with _BRAIN_LOCK:
     data = _load_brain()
@@ -351,7 +357,6 @@ def _remove_memory_entry(query):
   kw = query.strip()
   if not kw:
     return 0
-  query_stems = _get_stems(kw) or {kw.lower()}
 
   with _BRAIN_LOCK:
     data = _load_brain()
@@ -359,6 +364,22 @@ def _remove_memory_entry(query):
     if not items:
       return 0
 
+    num_match = _NUM_QUERY_RE.match(kw)
+    if num_match:
+      target_id = int(num_match.group(1))
+      kept = [
+          item
+          for idx, item in enumerate(items, start=1)
+          if (item.get("id") if isinstance(item.get("id"), int) else idx)
+          != target_id
+      ]
+      removed = len(items) - len(kept)
+      if removed > 0:
+        data["memory"] = kept
+        _save_brain(data)
+      return removed
+
+    query_stems = _get_stems(kw) or {kw.lower()}
     scored = []
     max_score = 0
     for item in items:
