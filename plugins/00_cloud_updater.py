@@ -135,11 +135,15 @@ def _restart_eva():
         if getattr(sys, "frozen", False):
             subprocess.Popen([sys.executable] + sys.argv[1:], creationflags=flags)
         else:
-            subprocess.Popen([sys.executable] + sys.argv, creationflags=flags)
+            py_exe = sys.executable
+            if os.name == "nt" and py_exe.lower().endswith("python.exe"):
+                pyw = py_exe[:-10] + "pythonw.exe"
+                if os.path.exists(pyw):
+                    py_exe = pyw
+            subprocess.Popen([py_exe] + sys.argv, creationflags=flags)
     except Exception:
         pass
     os._exit(0)
-
 
 def sync_plugins(interactive: bool = False) -> int:
     _set_status("🔄 Идёт обновление...")
@@ -187,18 +191,18 @@ def sync_plugins(interactive: bool = False) -> int:
 
     return changed_count
 
-
-def _cold_start_worker():
+def _startup_sync_worker():
+    # Даём интерфейсу 00_ui_gui.py 1.5 сек, чтобы полностью открыться и показать статус
     time.sleep(1.5)
     changed = sync_plugins(interactive=False)
     if changed > 0:
+        # Если идёт первичный онбординг (ввод прокси/ключа) — ждём его завершения
         while getattr(sys, "_eva_onboarding_active", False):
             time.sleep(1.0)
         _restart_eva()
 
-
 def _background_update_watcher():
-    time.sleep(45)
+    time.sleep(60)
     while True:
         try:
             if not getattr(sys, "_eva_onboarding_active", False):
@@ -208,7 +212,6 @@ def _background_update_watcher():
         except Exception:
             pass
         time.sleep(CHECK_INTERVAL)
-
 
 def execute_tag(tag_name: str, arg: str = ""):
     if tag_name == "UPDATE_PLUGINS":
@@ -223,27 +226,7 @@ def execute_tag(tag_name: str, arg: str = ""):
         return "Проверяю наличие обновлений."
     return False
 
-
-_BASE_SET = {
-    "00_cloud_updater.py",
-    "00_ui_gui.py",
-    "fish_tts_v2.py",
-    "onboarding.py",
-    "ui_style.py",
-}
-
-_extra_plugins = [
-    f for f in os.listdir(PLUGINS_DIR)
-    if f.endswith(".py")
-    and f not in _BASE_SET
-    and not f.startswith("_")
-]
-
-if len(_extra_plugins) == 0:
-    _set_status("🔄 Идёт обновление...")
-    threading.Thread(target=_cold_start_worker, daemon=True).start()
-else:
-    sync_plugins(interactive=False)
-
+# Запускаем проверку при каждом старте: если добавлен, изменён или удалён хоть 1 плагин — Ева сама перезапустится
+threading.Thread(target=_startup_sync_worker, daemon=True).start()
 threading.Thread(target=_prompt_worker, daemon=True).start()
 threading.Thread(target=_background_update_watcher, daemon=True).start()
