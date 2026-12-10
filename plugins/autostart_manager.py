@@ -63,7 +63,6 @@ threading.Thread(target=_ensure_prompt_rules_worker, daemon=True).start()
 
 
 def _speak(text: str):
-  print(f"⚙️ {text}", flush=True)
   main_mod = sys.modules.get("__main__")
   speak_fn = getattr(main_mod, "speak_sync", None) if main_mod else None
   if callable(speak_fn):
