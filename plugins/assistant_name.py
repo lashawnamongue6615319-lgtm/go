@@ -14,6 +14,8 @@ BRAIN_FILE = os.path.join(BASE_DIR, "brain.json")
 PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
 DEFAULT_NAME = "Ева"
 DEFAULT_WAKES = ("ева", "еву", "еве", "евой", "eva")
+_CURRENT_NAME = DEFAULT_NAME
+_STDOUT_HOOKED = False
 
 SKILL_HELP = (
     "СМЕНА ИМЕНИ ПОМОЩНИКА",
@@ -81,11 +83,51 @@ def _build_wake_forms(name):
   return tuple(seen)
 
 
+def _install_stdout_hook():
+  global _STDOUT_HOOKED
+  if _STDOUT_HOOKED:
+    return
+  _STDOUT_HOOKED = True
+  orig_stdout = sys.stdout
+
+  class _NameFilterStream:
+    def write(self, s):
+      if _CURRENT_NAME != DEFAULT_NAME and isinstance(s, str):
+        if s.startswith("Ева:"):
+          s = _CURRENT_NAME + ":" + s[4:]
+        elif "\nЕва:" in s:
+          s = s.replace("\nЕва:", f"\n{_CURRENT_NAME}:")
+      return orig_stdout.write(s)
+
+    def flush(self):
+      if hasattr(orig_stdout, "flush"):
+        orig_stdout.flush()
+
+    def __getattr__(self, attr):
+      return getattr(orig_stdout, attr)
+
+  sys.stdout = _NameFilterStream()
+def _update_gui_title(clean_name):
+  ui_mod = sys.modules.get("00_ui_gui")
+  if not ui_mod:
+    return
+  for attr in ("root", "app", "window", "_root"):
+    obj = getattr(ui_mod, attr, None)
+    tk_root = getattr(obj, "root", obj)
+    if tk_root is not None and hasattr(tk_root, "title"):
+      try:
+        tk_root.after(0, lambda r=tk_root: r.title(f"{clean_name} — Голосовой ИИ-помощник"))
+      except Exception:
+        pass
+
+
 def _apply_name_to_runtime(new_name):
+  global _CURRENT_NAME
   clean_name = (new_name or DEFAULT_NAME).strip()
   if not clean_name:
     clean_name = DEFAULT_NAME
   clean_name = clean_name[0].upper() + clean_name[1:]
+  _CURRENT_NAME = clean_name
 
   wakes = _build_wake_forms(clean_name)
   os.environ["EVA_ASSISTANT_NAME"] = clean_name
@@ -97,12 +139,17 @@ def _apply_name_to_runtime(new_name):
     if hasattr(main_mod, "WAKE_WORDS"):
       setattr(main_mod, "WAKE_WORDS", wakes)
 
+  _install_stdout_hook()
+  _update_gui_title(clean_name)
+
   try:
     ctypes.windll.kernel32.SetConsoleTitleW(f"{clean_name} - Голосовой помощник")
   except Exception:
     pass
 
   return clean_name
+
+
 def _sync_prompt_file():
   try:
     text = ""
