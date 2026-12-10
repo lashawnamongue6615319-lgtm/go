@@ -28,13 +28,7 @@ FISH_API_URL = "https://api." + "fish.audio/v1/tts"
 FISH_MODEL = "s1"
 SAMPLE_RATE = 24000
 
-SKILL_HELP = (
-    "ГОЛОС И ОЗВУЧКА",
-    [
-        "• Смени голос / Поменяй голос — применить скопированный голос",
-        "• Замолчи / Тихо — мгновенно остановить речь",
-    ],
-)
+SKILL_HELP = ()
 
 
 def _ensure_prompt_rules():
