@@ -30,8 +30,6 @@ MONTHS_RU = (
     "декабря",
 )
 
-
-
 def _inject_prompt_rules() -> bool:
     if not os.path.exists(PROMPT_FILE):
         return False
