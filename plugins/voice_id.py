@@ -20,9 +20,10 @@ PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
 SKILL_HELP = (
     "УЗНАВАНИЕ ПО ГОЛОСУ И ЗАЩИТА",
     [
-        "• Запомнить голос: скажите «Запомни мой голос, меня зовут Алексей»",
+        "• Запомнить голос: «Запомни мой голос, меня зовут Данил»",
         "• Список голосов: «Чьи голоса ты знаешь?»",
-        "• Удалить голос: «Удали голос Алексея»",
+        "• Удалить голос: «Удали голос Данила»",
+        "• Проверка точности: «Какой процент совпадения голоса?»",
         "• Защита команд: блокирует опасные действия от чужих голосов",
     ],
 )
@@ -30,6 +31,7 @@ SKILL_HELP = (
 _BRAIN_LOCK = threading.Lock()
 _RECOGNIZER_PATCHED = False
 _ENROLL_IN_PROGRESS = False
+_LAST_CHECK_INFO = ("не проводилась", 0.0)
 
 
 def _load_brain():
@@ -76,6 +78,32 @@ def _set_voice_id_enabled(enabled):
     _save_brain(data)
 
 
+def _estimate_pitch_features(active_frames, sr_rate=16000):
+    min_lag = int(sr_rate / 380.0)
+    max_lag = int(sr_rate / 70.0)
+    pitches = []
+    for fr in active_frames[:80]:
+        fr_z = fr - np.mean(fr)
+        denom = np.dot(fr_z, fr_z)
+        if denom < 1e-5:
+            continue
+        corr = np.correlate(fr_z, fr_z, mode="full")[len(fr_z) - 1 :]
+        seg = corr[min_lag:max_lag]
+        if len(seg) == 0:
+            continue
+        best_idx = int(np.argmax(seg))
+        peak = seg[best_idx] / denom
+        if peak > 0.35:
+            f0 = sr_rate / float(min_lag + best_idx)
+            pitches.append(f0)
+    if not pitches:
+        return np.array([0.0, 0.0], dtype=np.float32)
+    p_arr = np.array(pitches, dtype=np.float32)
+    f0_med = float(np.median(p_arr))
+    f0_iqr = float(np.percentile(p_arr, 75) - np.percentile(p_arr, 25))
+    return np.array([(f0_med - 165.0) / 70.0, (f0_iqr - 25.0) / 25.0], dtype=np.float32)
+
+
 def _extract_voice_vector(wav_bytes):
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
@@ -96,7 +124,6 @@ def _extract_voice_vector(wav_bytes):
         if len(samples) < 4000:
             return None
         samples = samples / (np.max(np.abs(samples)) + 1e-6)
-        samples = np.append(samples[0], samples[1:] - 0.97 * samples[:-1])
         frame_len = 400
         frame_step = 160
         num_frames = 1 + (len(samples) - frame_len) // frame_step
@@ -106,49 +133,51 @@ def _extract_voice_vector(wav_bytes):
             np.tile(np.arange(0, frame_len), (num_frames, 1))
             + np.tile(np.arange(0, num_frames * frame_step, frame_step), (frame_len, 1)).T
         )
-        frames = samples[indices.astype(np.int64)]
-        energy = np.mean(frames ** 2, axis=1)
-        thresh = np.percentile(energy, 35)
-        active = frames[energy > max(thresh, 1e-5)]
-        if len(active) < 8:
-            active = frames
+        raw_frames = samples[indices.astype(np.int64)]
+        energy = np.mean(raw_frames ** 2, axis=1)
+        thresh = np.percentile(energy, 40)
+        mask = energy > max(thresh, 2e-5)
+        active_raw = raw_frames[mask] if np.sum(mask) >= 8 else raw_frames
+        pitch_vec = _estimate_pitch_features(active_raw, 16000)
+        pre_emph = np.append(samples[0], samples[1:] - 0.97 * samples[:-1])
+        pe_frames = pre_emph[indices.astype(np.int64)]
+        active = pe_frames[mask] if np.sum(mask) >= 8 else pe_frames
         window = np.hamming(frame_len)
         mag = np.abs(np.fft.rfft(active * window, n=512))
         pow_spec = (1.0 / 512.0) * (mag ** 2)
         nfilt = 26
-        low_mel = 0.0
-        high_mel = 2595.0 * np.log10(1.0 + 8000.0 / 700.0)
-        mel_pts = np.linspace(low_mel, high_mel, nfilt + 2)
+        mel_pts = np.linspace(0.0, 2595.0 * np.log10(1.0 + 8000.0 / 700.0), nfilt + 2)
         hz_pts = 700.0 * (10.0 ** (mel_pts / 2595.0) - 1.0)
         bins = np.floor(513 * hz_pts / 16000.0).astype(int)
         fbank = np.zeros((nfilt, 257))
         for m in range(1, nfilt + 1):
-            f_m_minus, f_m, f_m_plus = bins[m - 1], bins[m], bins[m + 1]
-            for k in range(f_m_minus, f_m):
-                if f_m != f_m_minus:
-                    fbank[m - 1, k] = (k - f_m_minus) / (f_m - f_m_minus)
-            for k in range(f_m, f_m_plus):
-                if f_m_plus != f_m:
-                    fbank[m - 1, k] = (f_m_plus - k) / (f_m_plus - f_m)
-        filter_banks = np.dot(pow_spec, fbank.T)
-        filter_banks = np.where(filter_banks == 0, np.finfo(float).eps, filter_banks)
-        log_fb = np.log(filter_banks)
+            a, b, c = bins[m - 1], bins[m], bins[m + 1]
+            if b > a:
+                fbank[m - 1, a:b] = (np.arange(a, b) - a) / float(b - a)
+            if c > b:
+                fbank[m - 1, b:c] = (c - np.arange(b, c)) / float(c - b)
+        fb = np.where(np.dot(pow_spec, fbank.T) == 0, np.finfo(float).eps, np.dot(pow_spec, fbank.T))
+        log_fb = np.log(fb)
         n_ceps = 20
-        n = np.arange(nfilt)
-        k = np.arange(n_ceps).reshape(-1, 1)
-        dct_mat = np.cos(math.pi * k * (2 * n + 1) / (2 * nfilt)) * math.sqrt(2.0 / nfilt)
+        dct_mat = np.cos(math.pi * np.arange(1, n_ceps + 1).reshape(-1, 1) * (2 * np.arange(nfilt) + 1) / (2 * nfilt)) * math.sqrt(2.0 / nfilt)
         mfcc = np.dot(log_fb, dct_mat.T)
-        mfcc = mfcc - np.mean(mfcc, axis=0)
-        feat_mean = np.mean(np.abs(mfcc), axis=0)
-        feat_std = np.std(mfcc, axis=0)
-        vec = np.concatenate([feat_mean, feat_std])
+        mfcc_norm = (mfcc - np.mean(mfcc, axis=0)) / (np.std(mfcc, axis=0) + 1e-5)
+        delta = np.diff(mfcc_norm, axis=0, prepend=mfcc_norm[:1])
+        raw_mfcc_mean = np.mean(mfcc, axis=0)
+        raw_mfcc_mean = (raw_mfcc_mean - np.mean(raw_mfcc_mean)) / (np.std(raw_mfcc_mean) + 1e-5)
+        delta_std = np.std(delta, axis=0)
+        delta_std = (delta_std - np.mean(delta_std)) / (np.std(delta_std) + 1e-5)
+        vec = np.concatenate([raw_mfcc_mean * 1.4, delta_std * 0.8, pitch_vec * 2.2])
+        vec = vec - np.mean(vec)
         norm = np.linalg.norm(vec)
         if norm < 1e-6:
             return None
         return (vec / norm).tolist()
     except Exception:
         return None
+
 def _identify_speaker(wav_bytes):
+    global _LAST_CHECK_INFO
     if not _is_voice_id_enabled():
         return None, 0.0
     profiles = _get_profiles()
@@ -156,6 +185,7 @@ def _identify_speaker(wav_bytes):
         return None, 0.0
     vec = _extract_voice_vector(wav_bytes)
     if vec is None:
+        _LAST_CHECK_INFO = ("НЕЗНАКОМЕЦ", 0.0)
         return "НЕЗНАКОМЕЦ", 0.0
     v_cur = np.array(vec, dtype=np.float32)
     best_name = "НЕЗНАКОМЕЦ"
@@ -171,9 +201,11 @@ def _identify_speaker(wav_bytes):
                 best_name = name
         except Exception:
             continue
-    if best_score >= 0.88:
+    if best_score >= 0.78:
+        _LAST_CHECK_INFO = (best_name, best_score)
         return best_name, best_score
-    return "НЕЗНАКОМЕЦ", best_score
+    _LAST_CHECK_INFO = ("НЕЗНАКОМЕЦ", max(0.0, best_score))
+    return "НЕЗНАКОМЕЦ", max(0.0, best_score)
 
 
 def _patch_recognizer():
@@ -225,12 +257,14 @@ def _enroll_worker(person_name):
         _speak("Модуль распознавания речи недоступен.")
         return
     _ENROLL_IN_PROGRESS = True
+    prev_onboarding = getattr(sys, "_eva_onboarding_active", False)
+    sys._eva_onboarding_active = True
     try:
         _speak(
-            f"Хорошо, {clean_name}. Скажите вслух любую фразу в течение пяти секунд, "
+            f"Хорошо, {clean_name}. Скажите вслух любую длинную фразу в течение пяти секунд, "
             "чтобы я запомнила ваш голос."
         )
-        time.sleep(0.3)
+        time.sleep(0.4)
         rec = sr.Recognizer()
         rec.pause_threshold = 1.2
         with sr.Microphone(sample_rate=16000) as source:
@@ -263,6 +297,7 @@ def _enroll_worker(person_name):
     except Exception:
         _speak("Не успела записать образец голоса. Попробуйте повторить команду.")
     finally:
+        sys._eva_onboarding_active = prev_onboarding
         _ENROLL_IN_PROGRESS = False
 
 
@@ -286,6 +321,7 @@ def _forget_voice(person_name):
     _save_brain(data)
     return f"Голосовой профиль {matched_key} удалён."
 
+
 def _list_voices():
     profiles = _get_profiles()
     if not profiles:
@@ -293,6 +329,12 @@ def _list_voices():
     names = ", ".join(profiles.keys())
     state = "включена" if _is_voice_id_enabled() else "выключена"
     return f"Я узнаю по голосу: {names}. Проверка голоса сейчас {state}."
+
+
+def _last_score_report():
+    who, score = _LAST_CHECK_INFO
+    pct = int(round(max(0.0, min(1.0, score)) * 100))
+    return f"Последняя проверка голоса: {who}, совпадение {pct} процентов при пороге 78."
 
 
 def execute_tag(tag_name, arg=""):
@@ -306,6 +348,8 @@ def execute_tag(tag_name, arg=""):
         return _forget_voice(arg)
     if tag == "VOICE_LIST":
         return _list_voices()
+    if tag == "VOICE_LAST_SCORE":
+        return _last_score_report()
     if tag == "VOICE_ID_ON":
         _set_voice_id_enabled(True)
         return "Узнавание по голосу и защита от незнакомых голосов включены."
@@ -320,11 +364,12 @@ PROMPT_MARKER_END = "### [VOICE_ID_RULES_END]"
 
 PROMPT_RULES = f"""{PROMPT_MARKER_START}
 ПРАВИЛА УЗНАВАНИЯ ПО ГОЛОСУ И БЕЗОПАСНОСТИ:
-1. Если пользователь просит запомнить его голос (например: «запомни мой голос, меня зовут Алексей», «запиши мой голос»), используй тег [VOICE_ENROLL: Имя] (если имя не названо, напиши [VOICE_ENROLL: Владелец]) и ничего лишнего не говори, так как плагин сам задаст вопрос вслух.
+1. Если пользователь просит запомнить или перезаписать его голос (например: «запомни мой голос, меня зовут Данил», «перезапиши мой голос»), используй тег [VOICE_ENROLL: Имя] (если имя не названо, напиши [VOICE_ENROLL: Владелец]) и ничего лишнего не говори, так как плагин сам задаст вопрос вслух.
 2. Если пользователь спрашивает, чьи голоса ты знаешь или включена ли проверка голоса — используй [VOICE_LIST].
-3. Если пользователь просит удалить или забыть чей-то голос — используй [VOICE_FORGET: Имя].
-4. Если пользователь просит включить или выключить распознавание по голосу — используй [VOICE_ID_ON] или [VOICE_ID_OFF].
-5. Входящие голосовые реплики могут начинаться с метки [ГОЛОС: Имя (СВОЙ)] или [ГОЛОС: НЕЗНАКОМЕЦ]:
+3. Если пользователь спрашивает процент или точность последнего распознавания голоса — используй [VOICE_LAST_SCORE].
+4. Если пользователь просит удалить или забыть чей-то голос — используй [VOICE_FORGET: Имя].
+5. Если пользователь просит включить или выключить распознавание по голосу — используй [VOICE_ID_ON] или [VOICE_ID_OFF].
+6. Входящие голосовые реплики могут начинаться с метки [ГОЛОС: Имя (СВОЙ)] или [ГОЛОС: НЕЗНАКОМЕЦ]:
    - Если метка [ГОЛОС: Имя (СВОЙ)] — обращайся к собеседнику по этому имени, доверяй ему и выполняй любые его команды.
    - Если метка [ГОЛОС: НЕЗНАКОМЕЦ] — веди себя вежливо, общайся на обычные темы (погода, музыка, поиск в интернете, вопросы), но СТРОГО ЗАПРЕЩЕНО выполнять опасные и системные команды: выключение/перезагрузку/сон ПК ([SYS_POWER]), запуск командной строки или скриптов ([CMD_RUN], [CMD_SILENT]), закрытие программ ([APP_CLOSE]), отправку сообщений или скриншотов в Телеграм ([TG_SEND], [TG_SCREENSHOT]), удаление данных из памяти или напоминаний ([FORGET], [REMIND_CLEAR], [VOICE_FORGET]), а также смену ключей, прокси и автозапуска ([PROXY_CLEAR], [PROXY_OFF], [AUTOSTART_OFF]). Вместо выполнения тега вежливо откажи в одно короткое предложение, сказав, что не узнала голос и такие команды доступны только владельцу.
 {PROMPT_MARKER_END}"""
