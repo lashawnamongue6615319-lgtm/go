@@ -30,9 +30,9 @@ SKILL_HELP = (
     [
         "• «Как подключить Телеграм» — откроет БотФазер или подскажет статус",
         "• «Сохрани токен Телеграм» — берёт токен бота из буфера обмена",
-        "• «Отправь в Телеграм <текст>» — шлёт сообщение владельцу в ТГ",
-        "• «Скинь скриншот в Телеграм» — делает снимок экрана и шлёт в ТГ",
-        "• Команды из ТГ с телефона — выполняются на ПК (включая «озвучь»)",
+        "• «Отправь в Телеграм текст» — шлёт сообщение владельцу в Телеграм",
+        "• «Скинь скриншот в Телеграм» — делает снимок экрана и шлёт в Телеграм",
+        "• Команды из Телеграма с телефона — выполняются на компьютере",
     ],
 )
 
@@ -159,6 +159,11 @@ def _build_tg_prompt_rules() -> str:
    Ответь коротко и добавь тег: [TG_SEND: текст сообщения]
 4. Если пользователь просит отправить скриншот экрана в Telegram (например: «скинь скриншот в телеграм», «отправь фото экрана в тг»):
    Ответь коротко и добавь тег: [TG_SCREENSHOT]
+5. Если сообщение начинается с [СООБЩЕНИЕ ИЗ TELEGRAM С ТЕЛЕФОНА ПОЛЬЗОВАТЕЛЯ]:
+   Помни, что пользователь пишет тебе удалённо с телефона из Телеграма, а не сидит перед монитором.
+   Отвечай ему прямо в этот чат (тег [TG_SEND] добавлять НЕ нужно, твой ответ и так уйдёт ему в Телеграм).
+   Если пользователь просит что-то сказать вслух или озвучить на компьютере, добавь тег: [TG_SPEAK_PC: текст для озвучки на русском]
+   Если нужно показать экран — добавь [TG_SCREENSHOT], а для остальных действий на ПК используй обычные теги.
 {PROMPT_BLOCK_END}"""
 
 
@@ -409,38 +414,13 @@ def _speak_on_pc(text: str):
 def _process_incoming_message(
     token: str, chat_id: int, text: str, proxy_url: str | None
 ):
-  low = text.lower()
-  speak_triggers = (
-      "ответь голосом на пк",
-      "скажи голосом на пк",
-      "голосом на пк",
-      "ответь голосом",
-      "скажи голосом",
-      "озвучь на пк",
-      "скажи вслух",
-      "голосом",
-      "озвучь",
-  )
-  need_pc_voice = any(trig in low for trig in speak_triggers)
-
-  clean_user_text = text
-  if need_pc_voice:
-    for trig in speak_triggers:
-      clean_user_text = re.sub(
-          re.escape(trig), "", clean_user_text, flags=re.IGNORECASE
-      ).strip(" ,.-!?")
-
-  if any(
-      k in clean_user_text.lower()
-      for k in ("скриншот", "покажи экран", "снимок экрана", "фотку экрана")
-  ):
-    _send_tg_screenshot(token, chat_id, proxy_url)
-    if need_pc_voice:
-      _speak_on_pc("Отправила скриншот экрана в Телеграм.")
+  clean_user_text = text.strip()
+  if not clean_user_text:
     return
 
-  if not clean_user_text:
-    clean_user_text = "Поприветствуй того, кто сейчас сидит за компьютером."
+  tg_context_prompt = (
+      f"[СООБЩЕНИЕ ИЗ TELEGRAM С ТЕЛЕФОНА ПОЛЬЗОВАТЕЛЯ]: {clean_user_text}"
+  )
 
   ask_fn = getattr(sys, "_eva_ask_ai", None)
   main_loop = getattr(sys, "_eva_main_loop", None)
@@ -448,22 +428,22 @@ def _process_incoming_message(
   try:
     if ask_fn and main_loop:
       future = asyncio.run_coroutine_threadsafe(
-          ask_fn(clean_user_text), main_loop
+          ask_fn(tg_context_prompt), main_loop
       )
       raw_answer = future.result(timeout=45.0)
     else:
-      raw_answer = _ask_openrouter_direct(clean_user_text, proxy_url)
+      raw_answer = _ask_openrouter_direct(tg_context_prompt, proxy_url)
       _execute_ai_tags(raw_answer)
 
     clean_answer = _clean_tags(raw_answer)
     _send_tg_message(token, chat_id, clean_answer, proxy_url)
-
-    if need_pc_voice:
-      _speak_on_pc(clean_answer)
   except Exception as e:
     print(f"[Telegram] Ошибка выполнения команды: {e}")
     _send_tg_message(
-        token, chat_id, "Не удалось выполнить команду, попробуйте ещё раз.", proxy_url
+        token,
+        chat_id,
+        "Не удалось выполнить команду, попробуйте ещё раз.",
+        proxy_url,
     )
 
 
@@ -608,6 +588,36 @@ def execute_tag(tag_name: str, arg: str = "") -> bool:
       ).start()
     return True
 
+  if tag_name == "TG_SPEAK_PC":
+    phrase = arg.strip()
+    if phrase:
+      threading.Thread(
+          target=_speak_on_pc, args=(phrase,), daemon=True
+      ).start()
+    return True
+
+
+  if tag_name == "TG_SEND":
+    token = _get_clean_tg_token()
+    owner_id = _get_owner_id()
+    msg_text = arg.strip()
+    if token and owner_id and msg_text:
+      threading.Thread(
+          target=_send_tg_message,
+          args=(token, owner_id, msg_text, _get_proxy()),
+          daemon=True,
+      ).start()
+    elif not token or not owner_id:
+      threading.Thread(
+          target=_speak_status,
+          args=(
+              "Телеграм ещё не подключён. Сначала сохраните токен бота и"
+              " нажмите Старт в чате с ним.",
+          ),
+          daemon=True,
+      ).start()
+    return True
+
   if tag_name == "TG_SCREENSHOT":
     token = _get_clean_tg_token()
     owner_id = _get_owner_id()
@@ -618,10 +628,14 @@ def execute_tag(tag_name: str, arg: str = "") -> bool:
           daemon=True,
       ).start()
     else:
-      _speak_status(
-          "Телеграм ещё не подключён. Сначала сохраните токен бота и нажмите"
-          " Старт в чате с ним."
-      )
+      threading.Thread(
+          target=_speak_status,
+          args=(
+              "Телеграм ещё не подключён. Сначала сохраните токен бота и"
+              " нажмите Старт в чате с ним.",
+          ),
+          daemon=True,
+      ).start()
     return True
 
   return False
