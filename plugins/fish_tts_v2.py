@@ -49,7 +49,7 @@ def _ensure_prompt_rules():
     with open(PROMPT_FILE, "r", encoding="utf-8") as f:
       content = f.read()
 
-    if "FISH_V5_RU" in content:
+    if "FISH_V6_RU" in content:
       return
 
     cleaned_lines = []
@@ -79,14 +79,13 @@ def _ensure_prompt_rules():
 
     base_text = "\n".join(cleaned_lines).rstrip()
     base_text += (
-        "\n\nГОЛОС И FISH AUDIO (НИЧЕГО НЕ ПИШИ ОТ СЕБЯ): <!-- FISH_V5_RU"
-        " -->\n- Если пользователь спрашивает «как изменить голос», «как"
-        " сменить голос» или «как поменять голос» — выведи СТРОГО ТОЛЬКО тег"
-        " [FISH_GUIDE] без единого слова от себя.\n- На просьбу «смени"
-        " голос», «поменяй голос», «установи новый голос», «добавь новый"
-        " голос» (а также «скопировал» или «ключ готов» при настройке"
-        " голоса) выведи СТРОГО ТОЛЬКО тег [FISH_VOICE] без единого слова от"
-        " себя."
+        "\n\nГОЛОС И FISH AUDIO (НИЧЕГО НЕ ПИШИ ОТ СЕБЯ): <!-- FISH_V6_RU"
+        " -->\n- У тебя НЕТ встроенного голоса кроме тегов [FISH_GUIDE] и"
+        " [FISH_VOICE]. Никогда не отвечай «Сменяю голос» или «Меняю голос»"
+        " текстом без тега.\n- Пользователь: «как изменить голос» / «как"
+        " сменить голос» / «как поменять голос» -> ответ СТРОГО: [FISH_GUIDE]\n-"
+        " Пользователь: «смени голос» / «поменяй голос» / «установи голос» /"
+        " «новый голос» -> ответ СТРОГО: [FISH_VOICE]"
     )
 
     with open(PROMPT_FILE, "w", encoding="utf-8") as f:
@@ -176,15 +175,16 @@ def _extract_voice_id(text: str) -> str:
   if not text:
     return ""
   m_url = re.search(
-      r"fish\.audio/(?:[a-z]{2}/)?m/([a-fA-F0-9]{24,64})", text
+      r"fish\.audio/(?:[a-z]{2}/)?(?:m|voice|voices|model)/([a-fA-F0-9]{24,64})",
+      text,
   )
   if m_url:
     return m_url.group(1)
-  m_hex = re.fullmatch(r"\s*([a-fA-F0-9]{24,64})\s*", text)
-  if m_hex:
-    return m_hex.group(1)
+  m_any_hex = re.search(r"\b([a-fA-F0-9]{32})\b", text)
+  if m_any_hex:
+    return m_any_hex.group(1)
   return ""
-
+  
 
 def _clean_text_for_tts(text: str) -> str:
   if not text:
