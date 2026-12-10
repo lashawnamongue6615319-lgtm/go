@@ -49,15 +49,6 @@ GUI_POS_FILE = os.path.join(BASE_DIR, "gui_window_pos.json")
 PROMPT_FILE = os.path.join(BASE_DIR, "prompt.txt")
 BRAIN_FILE = os.path.join(BASE_DIR, "brain.json")
 
-SKILL_HELP = (
-    "💬 ОКНО И СИСТЕМА",
-    [
-        "• «Что ты умеешь?» — открыть или обновить это окно навыков",
-        "• «Очисти чат» — удалить всю переписку из окна",
-        "• «Проверь баланс» — обновить и озвучить остаток OpenRouter",
-    ],
-)
-
 BG_COLOR = "#0F172A"
 CARD_BG = "#1E293B"
 INPUT_BG = "#0B1120"
@@ -73,7 +64,6 @@ _GUI_STARTED = False
 _gui_instance = None
 _active_proxy_cache = ""
 _typed_input_queue = queue.Queue()
-_chat_history_lock = threading.Lock()
 
 
 def _ensure_prompt_rules():
@@ -128,6 +118,9 @@ threading.Thread(target=_prompt_rules_worker, daemon=True).start()
 
 
 def _get_current_wake_name() -> str:
+  env_name = os.environ.get("EVA_ASSISTANT_NAME", "").strip()
+  if env_name:
+    return env_name
   if os.path.exists(BRAIN_FILE):
     try:
       with open(BRAIN_FILE, "r", encoding="utf-8") as f:
@@ -137,9 +130,6 @@ def _get_current_wake_name() -> str:
         return saved
     except Exception:
       pass
-  env_name = os.environ.get("EVA_ASSISTANT_NAME", "").strip()
-  if env_name:
-    return env_name
   return "Ева"
 
 _orig_ui_listen = sr.Recognizer.listen
@@ -262,8 +252,6 @@ def _get_proxy_candidates() -> list:
     except Exception:
       pass
   return candidates
-
-
 def _get_openrouter_balance():
   api_key = _read_api_key()
   if not api_key:
@@ -286,6 +274,7 @@ def _get_openrouter_balance():
           )
     except Exception:
       pass
+
     try:
       px_dict = {"http": proxy, "https": proxy} if proxy else None
       resp = requests.get(url, headers=headers, proxies=px_dict, timeout=8)
@@ -298,44 +287,6 @@ def _get_openrouter_balance():
       pass
 
   return None
-
-
-def _load_ui_chat_history() -> list:
-  with _chat_history_lock:
-    if not os.path.exists(BRAIN_FILE):
-      return []
-    try:
-      with open(BRAIN_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
-      hist = data.get("ui_chat_history", [])
-      return hist if isinstance(hist, list) else []
-    except Exception:
-      return []
-
-
-def _save_ui_chat_history(entries: list):
-  with _chat_history_lock:
-    data = {}
-    if os.path.exists(BRAIN_FILE):
-      try:
-        with open(BRAIN_FILE, "r", encoding="utf-8") as f:
-          loaded = json.load(f)
-        if isinstance(loaded, dict):
-          data = loaded
-      except Exception:
-        pass
-    data["ui_chat_history"] = entries[-150:]
-    tmp_path = BRAIN_FILE + ".tmp"
-    try:
-      with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-      os.replace(tmp_path, BRAIN_FILE)
-    except Exception:
-      try:
-        if os.path.exists(tmp_path):
-          os.remove(tmp_path)
-      except Exception:
-        pass
 
 
 def _collect_all_skills() -> list:
@@ -422,17 +373,18 @@ class EvaGUI:
 
     self._active_deadline = 0.0
     self._skills_win = None
-    self._chat_history = _load_ui_chat_history()
-    self._last_log_text = ""
-    self._last_log_time = 0.0
+
     self._restore_geometry()
     self._build_ui()
-    self._restore_chat_history()
 
     self.root.protocol("WM_DELETE_WINDOW", self._on_close)
     self.refresh_balance_async()
     self._tick_timer()
     self._watch_mic_status()
+    self._show_onboarding_hint()
+
+  def _show_onboarding_hint(self):
+    return
 
   def _restore_geometry(self):
     try:
@@ -443,23 +395,6 @@ class EvaGUI:
             self.root.geometry(geo)
     except Exception:
       pass
-
-  def _restore_chat_history(self):
-    if not self._chat_history:
-      return
-    self.log_box.config(state="normal")
-    for item in self._chat_history:
-      if isinstance(item, dict):
-        ts = str(item.get("ts", ""))
-        text = str(item.get("text", ""))
-        tag = str(item.get("tag", "sys"))
-        if tag not in ("user", "eva", "sys", "orange"):
-          tag = "sys"
-        if text:
-          prefix = f"[{ts}] " if ts else ""
-          self.log_box.insert(tk.END, f"{prefix}{text}\n", tag)
-    self.log_box.see(tk.END)
-    self.log_box.config(state="disabled")
 
   def _section(self):
     frame = tk.Frame(self.root, bg=CARD_BG, padx=12, pady=10)
@@ -547,6 +482,7 @@ class EvaGUI:
     self.log_box.tag_config(
         "orange", foreground="#FB923C", font=("Segoe UI", 9, "bold")
     )
+
     def _copy_log_selection(event=None):
       try:
         selected = self.log_box.get(tk.SEL_FIRST, tk.SEL_LAST)
@@ -655,6 +591,7 @@ class EvaGUI:
       return None
 
     self.input_box.bind("<Control-KeyPress>", _on_input_ctrl)
+
     input_ctx = tk.Menu(
         self.root,
         tearoff=0,
@@ -747,7 +684,6 @@ class EvaGUI:
       box.insert(tk.END, "\n")
 
     box.config(state="disabled")
-
   def close_skills_window(self):
     if self._skills_win is not None and self._skills_win.winfo_exists():
       self._skills_win.destroy()
@@ -790,24 +726,24 @@ class EvaGUI:
         self.timer_label.config(text="")
     self.root.after(200, self._tick_timer)
 
+
   def enqueue_log(self, line: str):
     try:
       self.root.after(0, self._append_log, line)
     except Exception:
       pass
+
   def _append_log(self, line: str):
     global _active_proxy_cache
     clean = re.sub(r"\[([A-Z0-9_]+)(?::\s*[^\]]+)?\]", "", line).strip()
     if not clean:
       return
 
+    # --- ВСТАВИТЬ ЭТО ---
     if clean.startswith("Ева:"):
       clean = f"{self._assistant_name}:{clean[4:]}"
-    now_ts = time.time()
-    if clean == self._last_log_text and (now_ts - self._last_log_time) < 2.5:
-      return
-    self._last_log_text = clean
-    self._last_log_time = now_ts
+    # --------------------
+
     low = clean.lower()
 
     if "переключилась на" in low or "выбран самый быстрый канал:" in low:
@@ -838,22 +774,27 @@ class EvaGUI:
         )
     ):
       return
+    if not clean:
+      return
+
+    # --- ВСТАВИТЬ ЭТОТ БЛОК ---
+    if "жду обращения" in clean.lower():
+      self.status_label.config(
+          text=f"● Статус: Жду имя «{self._assistant_name}»...", fg=MUTED_TEXT
+      )
+      return
+    # --------------------------
 
     if "слушаю продолжение" in low:
       self._active_deadline = time.time() + 10.0
       self.status_label.config(text="● Статус: Активный диалог", fg="#4ADE80")
     elif "время активного диалога вышло" in low:
       self._active_deadline = 0.0
-      self.status_label.config(
-          text=f"● Статус: Жду имя «{self._assistant_name}»...", fg=MUTED_TEXT
-      )
+      self.status_label.config(text=f"● Статус: Жду имя «{self._assistant_name}»...", fg=MUTED_TEXT)
       return
     elif "жду обращения" in low:
       self._active_deadline = 0.0
-      self.status_label.config(
-          text=f"● Статус: Жду имя «{self._assistant_name}»...", fg=MUTED_TEXT
-      )
-      return
+      self.status_label.config(text=f"● Статус: Жду имя «{self._assistant_name}»...", fg=MUTED_TEXT)
     elif low.startswith("вы:"):
       self._active_deadline = 0.0
       self.status_label.config(text="● Статус: Думаю над ответом...", fg="#FBBF24")
@@ -879,6 +820,7 @@ class EvaGUI:
             "🧠",
             "🎓",
             "слушаю продолжение",
+            "жду обращения",
             "прокси",
         )
     ):
@@ -890,21 +832,10 @@ class EvaGUI:
     self.log_box.see(tk.END)
     self.log_box.config(state="disabled")
 
-    if (
-        not clean.startswith("🔌 Активно модулей:")
-        and clean != "🌐 Прокси переключён"
-    ):
-      self._chat_history.append({"ts": ts, "text": clean, "tag": tag})
-      if len(self._chat_history) > 150:
-        self._chat_history = self._chat_history[-150:]
-      _save_ui_chat_history(self._chat_history)
-
   def clear_chat(self):
     self.log_box.config(state="normal")
     self.log_box.delete("1.0", tk.END)
     self.log_box.config(state="disabled")
-    self._chat_history = []
-    _save_ui_chat_history(self._chat_history)
 
   def refresh_balance_async(self):
     self.balance_label.config(text="Баланс: ...")
@@ -941,9 +872,7 @@ def _format_balance_reply(bal) -> str:
   dollars = int(bal)
   cents = int(round((bal - dollars) * 100))
   if dollars == 0 and cents == 0:
-    return (
-        f"На балансе осталось меньше одного цента, ровно {bal:.4f} доллара."
-    )
+    return f"На балансе осталось меньше одного цента, ровно {bal:.4f} доллара."
   if cents > 0:
     return f"На балансе OpenRouter {dollars} долларов и {cents} центов."
   return f"На балансе OpenRouter {dollars} долларов."
