@@ -29,9 +29,10 @@ _ORIG_EXISTS = os.path.exists
 _ORIG_ISFILE = os.path.isfile
 
 SKILL_HELP = (
-    "ПАМЯТЬ И САМООБУЧЕНИЕ",
+    "ПАМЯТЬ И НАСТРОЙКИ",
     [
-        "• «Запомни, что...» или «Запиши правило...» — сохранить в единый brain.json",
+        "• «Запомни, что...» или «Запиши правило...» — сохранить в brain.json",
+        "• «Меня зовут...» / «Тебя теперь зовут...» — сохранить имена в settings",
         "• «Забудь про...» или «Удали правило...» — удалить из памяти",
     ],
 )
@@ -40,9 +41,13 @@ PROMPT_BLOCK_START = "# === MEMORY_BRAIN_RULES ==="
 PROMPT_BLOCK_END = "# === END_MEMORY_BRAIN_RULES ==="
 
 MEMORY_PROMPT_RULES = f"""{PROMPT_BLOCK_START}
-ЕДИНАЯ ДОЛГОВРЕМЕННАЯ ПАМЯТЬ И ПРАВИЛА (КРИТИЧЕСКИ ВАЖНО):
-1. ЗАПОМНИТЬ ЛЮБОЙ ФАКТ ИЛИ ПРАВИЛО: Если пользователь просит запомнить личную информацию, предпочтение, настройку, факт или правило поведения/команду («запомни...», «запиши...», «научись...», «когда я говорю X, делай Y», «сделай и запомни») — ОБЯЗАТЕЛЬНО выведи тег [REMEMBER: краткий факт или чёткое правило с нужными тегами действий] и коротко подтверди по-русски. Никогда не говори «запомнила» без этого тега! Если пользователь просил «сделай и запомни», выведи И теги самого действия, И тег [REMEMBER: ...].
-2. ЗАБЫТЬ ФАКТ ИЛИ ПРАВИЛО: Если пользователь просит забыть или удалить что-то из памяти или правил («забудь...», «удали из памяти...», «удали правило...») — ОБЯЗАТЕЛЬНО выведи тег [FORGET: ключевое слово] и коротко подтверди.
+ЕДИНАЯ ДОЛГОВРЕМЕННАЯ ПАМЯТЬ И НАСТРОЙКИ (КРИТИЧЕСКИ ВАЖНО):
+1. ИМЕНА И НАСТРОЙКИ В SETTINGS (БЕЗ ДУБЛИРОВАНИЯ В ПАМЯТЬ):
+   - Если пользователь называет СВОЁ имя («меня зовут...», «моё имя...», «я Данил») — выведи ТОЛЬКО тег [SET_SETTING: USER_NAME=Имя] (тег [REMEMBER] для имени НЕ выводи!). НИКОГДА не меняй своё собственное имя из-за имени пользователя!
+   - Если пользователь просит сменить ИМЯ АССИСТЕНТА («тебя теперь зовут...», «смени своё имя на...», «буду называть тебя...») — выведи ТОЛЬКО тег [SET_SETTING: ASSISTANT_NAME=НовоеИмя].
+   - Для сохранения любых других параметров и ключей настроек используй тег [SET_SETTING: КЛЮЧ=ЗНАЧЕНИЕ].
+2. ЗАПОМНИТЬ ЛЮБОЙ ФАКТ ИЛИ ПРАВИЛО: Если пользователь просит запомнить личную информацию, предпочтение, факт или правило поведения/команду («запомни...», «запиши...», «научись...», «когда я говорю X, делай Y», «сделай и запомни») — ОБЯЗАТЕЛЬНО выведи тег [REMEMBER: краткий факт или чёткое правило с нужными тегами действий] и коротко подтверди по-русски. Никогда не говори «запомнила» без этого тега!
+3. ЗАБЫТЬ ФАКТ ИЛИ ПРАВИЛО: Если пользователь просит забыть или удалить что-то из памяти или правил («забудь...», «удали из памяти...», «удали правило...») — ОБЯЗАТЕЛЬНО выведи тег [FORGET: ключевое слово] и коротко подтверди.
 {PROMPT_BLOCK_END}"""
 
 STOP_WORDS = {
@@ -71,8 +76,17 @@ _NORM_KNOWLEDGE = _norm_path(KNOWLEDGE_FILE)
 _NORM_LEARNED = _norm_path(LEARNED_FILE)
 
 
+def _default_settings():
+  wake_env = os.environ.get("EVA_ASSISTANT_NAME", "").strip()
+  return {
+      "ASSISTANT_NAME": wake_env or "Ева",
+      "USER_NAME": "",
+  }
+
+
 def _load_brain():
   with _BRAIN_LOCK:
+    defaults = _default_settings()
     if _ORIG_EXISTS(BRAIN_FILE):
       try:
         with _ORIG_OPEN(BRAIN_FILE, "r", encoding="utf-8") as f:
@@ -82,27 +96,33 @@ def _load_brain():
             data["memory"] = []
           if not isinstance(data.get("settings"), dict):
             data["settings"] = {}
+          for k, v in defaults.items():
+            data["settings"].setdefault(k, v)
           return data
       except Exception:
         pass
-    return {"memory": [], "settings": {}}
+    return {"memory": [], "settings": defaults}
 
 
 def _save_brain(data):
   with _BRAIN_LOCK:
+    defaults = _default_settings()
+    if not isinstance(data.get("settings"), dict):
+      data["settings"] = {}
+    for k, v in defaults.items():
+      data["settings"].setdefault(k, v)
     for idx, item in enumerate(data.get("memory", []), start=1):
       if isinstance(item, dict):
         item["id"] = idx
     with _ORIG_OPEN(BRAIN_FILE, "w", encoding="utf-8") as f:
       json.dump(data, f, ensure_ascii=False, indent=2)
-
-
 def _render_virtual_knowledge(data):
   lines = []
   settings = data.get("settings", {})
   if isinstance(settings, dict):
     for k, v in settings.items():
-      lines.append(f"{k}: {v}")
+      if str(v).strip():
+        lines.append(f"{k}: {v}")
   memory = data.get("memory", [])
   if isinstance(memory, list):
     if lines and memory:
@@ -115,10 +135,119 @@ def _render_virtual_knowledge(data):
   return "\n".join(lines) + ("\n" if lines else "")
 
 
+def _apply_name_side_effects(key, value):
+  k = key.strip().upper()
+  v = value.strip()
+  if k == "ASSISTANT_NAME" and v:
+    os.environ["EVA_ASSISTANT_NAME"] = v
+    sys._eva_assistant_name = v
+    wake_file = os.path.join(BASE_DIR, "WAKE_WORD.txt")
+    try:
+      with _ORIG_OPEN(wake_file, "w", encoding="utf-8") as f:
+        f.write(v)
+    except Exception:
+      pass
+    cb = getattr(sys, "_eva_on_assistant_name_changed", None)
+    if callable(cb):
+      try:
+        cb(v)
+      except Exception:
+        pass
+  elif k == "USER_NAME" and v:
+    os.environ["EVA_USER_NAME"] = v
+    sys._eva_user_name = v
+
+
+def _set_setting(key, value):
+  k = re.sub(r"[^A-Z0-9_]", "_", key.strip().upper()).strip("_")
+  v = str(value).strip()
+  if not k:
+    return
+  with _BRAIN_LOCK:
+    data = _load_brain()
+    if str(data["settings"].get(k, "")).strip() == v:
+      return
+    data["settings"][k] = v
+    _save_brain(data)
+    _apply_name_side_effects(k, v)
+    print(f"⚙️ Ева сохранила настройку в brain.json: {k} = {v}")
+
+
+def _extract_auto_setting_from_fact(text):
+  m_user = re.search(
+      r"(?:пользователя\s+зовут|имя\s+пользователя)\s*[:\-—]?\s*([А-ЯЁA-Z][а-яёa-z-]+)",
+      text,
+      re.IGNORECASE,
+  )
+  if m_user:
+    _set_setting("USER_NAME", m_user.group(1).strip().capitalize())
+    return True
+
+  m_bot = re.search(
+      r"(?:ассистента\s+зовут|имя\s+ассистента|тебя\s+зовут)\s*[:\-—]?\s*([А-ЯЁA-Z][а-яёa-z-]+)",
+      text,
+      re.IGNORECASE,
+  )
+  if m_bot:
+    _set_setting("ASSISTANT_NAME", m_bot.group(1).strip().capitalize())
+    return True
+
+  return False
+
+
+def _add_memory_entry(raw_text, is_rule=False):
+  text = raw_text.strip()
+  if not text:
+    return
+  has_tags = bool(re.search(r"\[[A-Z0-9_]+(?::[^\]]*)?\]", text))
+  if is_rule or has_tags:
+    text = _compress_rule_with_ai(text)
+    kind = "rule"
+  else:
+    kind = "fact"
+    if _extract_auto_setting_from_fact(text):
+      return
+
+  with _BRAIN_LOCK:
+    data = _load_brain()
+    existing_low = {
+        str(item.get("text", "")).strip().lower()
+        for item in data["memory"]
+        if isinstance(item, dict)
+    }
+    if text.lower() not in existing_low:
+      data["memory"].append({
+          "id": len(data["memory"]) + 1,
+          "type": kind,
+          "text": text,
+          "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+      })
+      _save_brain(data)
+      print(f"🧠 Ева сохранила в brain.json ({kind}): {text}")
+
+
+def _extract_auto_setting_from_fact(text):
+  m_user = re.search(
+      r"(?:пользователя\s+зовут|имя\s+пользователя)\s*[:\-—]?\s*([А-ЯЁA-Z][а-яёa-z-]+)",
+      text,
+      re.IGNORECASE,
+  )
+  if m_user:
+    _set_setting("USER_NAME", m_user.group(1).strip().capitalize())
+
+  m_bot = re.search(
+      r"(?:ассистента\s+зовут|имя\s+ассистента|тебя\s+зовут)\s*[:\-—]?\s*([А-ЯЁA-Z][а-яёa-z-]+)",
+      text,
+      re.IGNORECASE,
+  )
+  if m_bot:
+    _set_setting("ASSISTANT_NAME", m_bot.group(1).strip().capitalize())
+
+
 def _ingest_text_into_brain(text, default_kind="fact", replace_all=False):
   with _BRAIN_LOCK:
     data = _load_brain()
-    new_settings = {} if replace_all else dict(data.get("settings", {}))
+    new_settings = _default_settings() if replace_all else dict(data.get("settings", {}))
     kept_mem = [] if replace_all else list(data.get("memory", []))
     existing_low = {
         str(m.get("text", "")).strip().lower()
@@ -134,7 +263,10 @@ def _ingest_text_into_brain(text, default_kind="fact", replace_all=False):
       if not s.startswith("- "):
         m = _SETTING_RE.match(s)
         if m and m.group(1).isupper():
-          new_settings[m.group(1)] = m.group(2).strip()
+          k = m.group(1).strip()
+          v = m.group(2).strip()
+          new_settings[k] = v
+          _apply_name_side_effects(k, v)
           continue
       clean = s[2:].strip() if s.startswith("- ") else s
       if clean and clean.lower() not in existing_low:
@@ -149,6 +281,8 @@ def _ingest_text_into_brain(text, default_kind="fact", replace_all=False):
     data["settings"] = new_settings
     data["memory"] = kept_mem
     _save_brain(data)
+
+
 class _VirtualBrainStream(io.StringIO):
 
   def __init__(self, initial_text="", mode="r", kind="fact"):
@@ -179,8 +313,6 @@ def _patched_open(file, mode="r", *args, **kwargs):
       initial = _render_virtual_knowledge(_load_brain())
     return _VirtualBrainStream(initial, mode=mode, kind=kind)
   return _ORIG_OPEN(file, mode, *args, **kwargs)
-
-
 def _patched_exists(path):
   if _norm_path(path) in (_NORM_KNOWLEDGE, _NORM_LEARNED):
     return True
@@ -195,8 +327,10 @@ def _patched_isfile(path):
 
 def _migrate_and_remove_legacy_txt():
   with _BRAIN_LOCK:
-    if not _ORIG_EXISTS(BRAIN_FILE):
-      _save_brain({"memory": [], "settings": {}})
+    data = _load_brain()
+    _save_brain(data)
+    for k, v in data.get("settings", {}).items():
+      _apply_name_side_effects(k, str(v))
     for path, kind in ((KNOWLEDGE_FILE, "fact"), (LEARNED_FILE, "rule")):
       if _ORIG_EXISTS(path):
         try:
@@ -328,6 +462,7 @@ def _add_memory_entry(raw_text, is_rule=False):
     kind = "rule"
   else:
     kind = "fact"
+    _extract_auto_setting_from_fact(text)
 
   with _BRAIN_LOCK:
     data = _load_brain()
@@ -382,7 +517,16 @@ def _remove_memory_entry(query):
 
 
 def execute_tag(tag_name, arg=""):
-  """Исполняет теги единой памяти [REMEMBER], [TRAIN], [FORGET], [UNTRAIN]."""
+  """Исполняет теги единой памяти [REMEMBER], [TRAIN], [FORGET], [UNTRAIN], [SET_SETTING]."""
+  if tag_name in ("SET_SETTING", "SETTING"):
+    if "=" in arg:
+      k, v = arg.split("=", 1)
+      _set_setting(k, v)
+    elif ":" in arg:
+      k, v = arg.split(":", 1)
+      _set_setting(k, v)
+    return True
+
   if tag_name in ("REMEMBER", "TRAIN"):
     _add_memory_entry(arg, is_rule=(tag_name == "TRAIN"))
     return True
